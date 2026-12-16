@@ -3,10 +3,11 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getInvoice } from "@/lib/invoices";
 import { STATUSES } from "@/lib/constants";
-import { formatBytes, formatMoney } from "@/lib/format";
+import { formatMoney } from "@/lib/format";
+import { AttachmentViewer } from "@/components/attachment-viewer";
 import { StatusBadge } from "@/components/status-badge";
 import { ConfirmButton } from "@/components/confirm-button";
-import { deleteAttachment, deleteInvoice, setInvoiceStatus } from "@/app/actions";
+import { deleteInvoice, setInvoiceStatus } from "@/app/actions";
 
 export const metadata: Metadata = { title: "发票详情" };
 
@@ -16,7 +17,6 @@ export default async function InvoiceDetailPage({ params }: PageProps<"/invoices
   const data = Number.isInteger(n) ? await getInvoice(n) : null;
   if (!data) notFound();
   const { invoice: i, attachments } = data;
-  const preview = attachments[0];
 
   return (
     <div className="space-y-5">
@@ -91,37 +91,22 @@ export default async function InvoiceDetailPage({ params }: PageProps<"/invoices
           </section>
         </div>
 
-        <section className="card overflow-hidden lg:col-span-3">
+        <section className="card self-start overflow-hidden lg:col-span-3">
           <div className="flex items-center justify-between border-b border-stone-100 px-5 py-3">
             <h2 className="text-sm font-medium">附件 {attachments.length > 0 && <span className="text-stone-400">({attachments.length})</span>}</h2>
             <Link href={`/invoices/${i.id}/edit`} className="text-xs text-stone-500 hover:text-ink">上传附件</Link>
           </div>
           {attachments.length === 0 ? (
-            <div className="px-5 py-16 text-center text-sm text-stone-400">暂无附件</div>
+            <Link
+              href={`/invoices/${i.id}/edit`}
+              className="m-5 flex flex-col items-center justify-center rounded-lg border-2 border-dashed border-stone-200 py-16 text-sm text-stone-400 transition hover:border-stone-300 hover:text-stone-600"
+            >
+              暂无附件，点击上传
+            </Link>
           ) : (
-            <>
-              <ul className="divide-y divide-stone-100 border-b border-stone-100">
-                {attachments.map((a) => (
-                  <li key={a.id} className="flex items-center gap-3 px-5 py-2.5 text-sm">
-                    <a href={`/api/attachments/${a.id}`} target="_blank" className="min-w-0 flex-1 truncate hover:underline">{a.filename}</a>
-                    <span className="num shrink-0 text-xs text-stone-400">{formatBytes(a.size)}</span>
-                    <a href={`/api/attachments/${a.id}?download`} className="shrink-0 text-xs text-stone-500 hover:text-ink">下载</a>
-                    <form action={deleteAttachment}>
-                      <input type="hidden" name="id" value={a.id} />
-                      <ConfirmButton message={`删除附件「${a.filename}」？`} className="text-xs text-red-600 hover:text-red-800">删除</ConfirmButton>
-                    </form>
-                  </li>
-                ))}
-              </ul>
-              {preview.mime_type === "application/pdf" ? (
-                <iframe src={`/api/attachments/${preview.id}`} title={preview.filename} className="h-[70vh] w-full bg-stone-100" />
-              ) : (
-                <div className="bg-stone-100 p-4">
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src={`/api/attachments/${preview.id}`} alt={preview.filename} className="mx-auto max-h-[70vh] rounded" />
-                </div>
-              )}
-            </>
+            <AttachmentViewer
+              attachments={attachments.map(({ id, filename, mime_type, size }) => ({ id, filename, mime_type, size }))}
+            />
           )}
         </section>
       </div>
