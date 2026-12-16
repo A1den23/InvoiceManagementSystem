@@ -155,7 +155,7 @@ export default async function InvoicesPage({ searchParams }: PageProps<"/invoice
         </div>
       </form>
 
-      <InvoiceTable rows={rows} />
+      <InvoiceTable rows={rows} categories={categories} />
 
       {pages > 1 && (
         <nav className="flex items-center justify-center gap-2 text-sm">

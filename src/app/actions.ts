@@ -211,6 +211,11 @@ export async function bulkAction(fd: FormData) {
   const sql = await db();
   if (action === "delete") {
     await sql`DELETE FROM invoices WHERE id IN ${sql(ids)}`;
+  } else if (action === "category") {
+    const category = str(fd, "value", 30);
+    if (category) {
+      await sql`UPDATE invoices SET category = ${category}, updated_at = now() WHERE id IN ${sql(ids)}`;
+    }
   } else if (isStatus(action)) {
     await sql`
       UPDATE invoices SET status = ${action},

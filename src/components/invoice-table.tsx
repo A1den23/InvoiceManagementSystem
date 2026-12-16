@@ -8,7 +8,7 @@ import { formatMoney } from "@/lib/format";
 import { StatusBadge } from "./status-badge";
 import type { InvoiceListItem } from "@/lib/invoices";
 
-export function InvoiceTable({ rows }: { rows: InvoiceListItem[] }) {
+export function InvoiceTable({ rows, categories }: { rows: InvoiceListItem[]; categories: string[] }) {
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [pending, startTransition] = useTransition();
   const allChecked = rows.length > 0 && rows.every((r) => selected.has(r.id));
@@ -22,11 +22,12 @@ export function InvoiceTable({ rows }: { rows: InvoiceListItem[] }) {
     });
   }
 
-  function run(action: string) {
+  function run(action: string, value?: string) {
     if (!selected.size) return;
     if (action === "delete" && !confirm(`确定删除选中的 ${selected.size} 张发票？附件会一并删除，且无法恢复。`)) return;
     const fd = new FormData();
     fd.set("action", action);
+    if (value) fd.set("value", value);
     selected.forEach((id) => fd.append("ids", String(id)));
     startTransition(async () => {
       await bulkAction(fd);
@@ -41,13 +42,31 @@ export function InvoiceTable({ rows }: { rows: InvoiceListItem[] }) {
   return (
     <div className="card overflow-hidden">
       {selected.size > 0 && (
-        <div className="flex flex-wrap items-center gap-2 border-b border-stone-200 bg-stone-50 px-4 py-2 text-sm">
+        // 手机上固定在屏幕底部，勾选后不用滚动就能操作
+        <div className="fixed inset-x-0 bottom-0 z-30 flex flex-wrap items-center gap-2 border-t border-stone-200 bg-stone-50/95 px-4 py-3 text-sm shadow-[0_-4px_16px_rgba(0,0,0,0.06)] backdrop-blur sm:static sm:border-b sm:border-t-0 sm:bg-stone-50 sm:py-2 sm:shadow-none">
           <span className="mr-2 text-stone-600">已选 {selected.size} 张</span>
           {Object.entries(STATUSES).map(([k, s]) => (
             <button key={k} type="button" disabled={pending} onClick={() => run(k)} className="btn-secondary px-2.5 py-1 text-xs">
               标记为{s.label}
             </button>
           ))}
+          <select
+            aria-label="修改分类"
+            disabled={pending}
+            value=""
+            onChange={(e) => {
+              let category = e.target.value;
+              if (category === "__new__") category = prompt("输入新的分类名称")?.trim().slice(0, 30) ?? "";
+              if (category) run("category", category);
+            }}
+            className="rounded-md border border-stone-300 bg-white py-1 pl-2.5 pr-7 text-xs text-stone-800 hover:bg-stone-50 disabled:opacity-50"
+          >
+            <option value="" disabled>修改分类为…</option>
+            {categories.map((c) => (
+              <option key={c} value={c}>{c}</option>
+            ))}
+            <option value="__new__">新分类…</option>
+          </select>
           <button type="button" disabled={pending} onClick={() => run("delete")} className="btn-danger px-2.5 py-1 text-xs">
             删除
           </button>
@@ -91,6 +110,8 @@ export function InvoiceTable({ rows }: { rows: InvoiceListItem[] }) {
           </li>
         ))}
       </ul>
+      {/* 给手机底部固定的批量操作栏留出空间，避免挡住最后几行 */}
+      {selected.size > 0 && <div className="h-36 sm:hidden" aria-hidden />}
       <div className="hidden overflow-x-auto sm:block">
         <table className="w-full min-w-[760px] text-sm">
           <thead className="bg-stone-50/60 text-left text-xs text-stone-500">
