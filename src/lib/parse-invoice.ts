@@ -36,7 +36,7 @@ const CATEGORY_HINTS: [RegExp, string][] = [
   [/铁路|客运|运输服务|旅客|交通|出租|网约车|机票|航空|燃油|过路|停车/, "交通"],
   [/电信|通信|通讯|话费|宽带|流量/, "通讯"],
   [/软件|信息技术|技术服务|云服务|互联网/, "软件服务"],
-  [/计算机|电子|手机|显示器|配件|数码/, "电子设备"],
+  [/计算机|电子(?!商务)|手机|显示器|数码/, "电子设备"],
   [/办公|文具|纸|印刷|耗材/, "办公用品"],
   [/培训|教育|考试|会议/, "培训"],
   [/医疗|药|诊/, "医疗"],
@@ -84,14 +84,22 @@ export function parseInvoiceText(raw: string): ParsedInvoice {
     .map((m) => ({
       index: m.index ?? 0,
       // 旧版发票竖排的“购买方/销售方”字样会混进名称末尾
-      name: m[1].replace(/[购买销售方]{1,2}$/, ""),
+      name: m[1].replace(/[购买销售方]{1,2}$/, "").replace(/(公司|厂|店|部|中心|商行|工作室|[）)])[下载次数]{1,4}$/, "$1"),
     }))
     .filter((n) => n.name.length >= 2 && !/^(项目|货物|规格)/.test(n.name));
   let taxMatches = [...t.matchAll(/(?:统一社会信用代码\/纳税人识别号|纳税人识别号)[:：]?([0-9A-Z]{15,20})/g)];
   if (taxMatches.length < 2) {
     // 税号可能折行、与标签不在同一行：按统一社会信用代码格式（18 位）在全文中查找
-    const uscc = [...t.matchAll(/(?<![0-9A-Z])([0-9A-HJ-NP-RTUWXY]{2}\d{6}[0-9A-HJ-NP-RTUWXY]{10})(?![0-9A-Z])/g)];
-    if (uscc.length > taxMatches.length) taxMatches = uscc;
+    // 在保留空格的原文中查找，避免同一行两个税号粘连；位置换算回压缩文本，用于和名称对应
+    const uscc = [...raw.matchAll(/(?<![0-9A-Z])([0-9A-HJ-NP-RTUWXY]{2}\d{6}[0-9A-HJ-NP-RTUWXY]{10})(?![0-9A-Z])/g)];
+    if (uscc.length > taxMatches.length) {
+      let from = 0;
+      taxMatches = uscc.map((m) => {
+        const index = t.indexOf(m[1], from);
+        from = index + m[1].length;
+        return Object.assign([m[0], m[1]] as unknown as RegExpExecArray, { index });
+      });
+    }
   }
   const parties = nameMatches.slice(0, 2).map((n, i, arr) => {
     let taxId: string | undefined;
@@ -130,27 +138,36 @@ export function parseInvoiceText(raw: string): ParsedInvoice {
   if (r.total_amount && r.tax_amount && !r.amount) {
     r.amount = (Number(r.total_amount) - Number(r.tax_amount)).toFixed(2);
   }
-  if (r.total_amount && !r.amount && !r.tax_amount) {
-    r.amount = r.total_amount;
-    r.tax_amount = "0.00";
-  }
-
   // 税率在原始文本中匹配（压缩空白后数字会粘连）
   const rate = raw.match(/(?<![\d.])(\d{1,2}(?:\.\d)?)\s*%/);
   if (rate) r.tax_rate = `${rate[1]}%`;
   else if (/免税|不征税/.test(t)) r.tax_rate = "免税";
 
+  if (r.total_amount && !r.amount && !r.tax_amount) {
+    // 没找到 “合计” 行：按税率从价税合计反推
+    const pct = rate ? Number(rate[1]) : 0;
+    const amount = Math.round((Number(r.total_amount) / (1 + pct / 100)) * 100) / 100;
+    r.amount = amount.toFixed(2);
+    r.tax_amount = (Number(r.total_amount) - amount).toFixed(2);
+  }
+
   // 项目名称：形如 *餐饮服务*餐饮服务
-  const itemLine = lines.findIndex((l) => /\*[^*\d¥￥]{1,20}\*/.test(l));
-  const item = itemLine >= 0 ? lines[itemLine].match(/\*([^*\d¥￥]{1,20})\*([^*¥￥]{1,30}?)(?=\d|[¥￥]|$|\*)/) : null;
-  if (item) {
-    let name = `*${item[1]}*${item[2]}`;
-    // 项目名称过长会折到下一行（如 “技术服务” + “费”）
-    const next = lines[itemLine + 1];
-    if (next && /^[\u4e00-\u9fa5A-Za-z（）()]{1,15}$/.test(next) && !/合计|价税|备注|小计|规格|单位/.test(next)) {
-      name += next;
+  const rawLines = raw.split(/\r?\n/).filter((l) => l.trim());
+  const itemLine = rawLines.findIndex((l) => /\*[^*\d¥￥]{1,20}\*/.test(l.replace(/\s+/g, "")));
+  if (itemLine >= 0) {
+    // 原始行里各列以空格分隔：项目名称取到第一个空格为止，避免带上规格型号、单位等
+    const rawItem = rawLines[itemLine].match(/\*\s*[^*\d¥￥]{1,20}?\s*\*\S+/);
+    const compact = (rawItem?.[0] ?? "").replace(/\s+/g, "");
+    const item = compact.match(/^\*([^*]+)\*([^*¥￥]*?)(?=\d+(?:\.\d+)?$|[¥￥]|$)/);
+    if (item) {
+      let name = `*${item[1]}*${item[2]}`;
+      // 项目名称过长会折到下一行（如 “技术服务” + “费”）
+      const next = rawLines[itemLine + 1]?.trim();
+      if (next && /^[\u4e00-\u9fa5A-Za-z（）()]{1,15}$/.test(next) && !/合计|价税|备注|小计|规格|单位/.test(next)) {
+        name += next;
+      }
+      r.item_name = name;
     }
-    r.item_name = name;
   }
 
   r.category = guessCategory(r.item_name ?? "") ?? guessCategory(r.invoice_type ?? "") ?? guessCategory(r.seller_name ?? "");
@@ -164,14 +181,40 @@ export function parseInvoiceText(raw: string): ParsedInvoice {
 type PositionedText = { str: string; x: number; y: number; h: number };
 
 /** 按坐标把文字片段重组为行：数电发票的标签和值分属两层，按原始顺序提取会错位 */
+/**
+ * 找出竖排文字（如发票边上的 “购买方信息”“下载次数”）：同一 x 上纵向排列的单个汉字，
+ * 不去掉的话会被并入同一高度的那一行，比如销售方名称末尾多出 “载” 字。
+ */
+function verticalColumnItems(items: PositionedText[]): Set<PositionedText> {
+  const singles = items.filter((it) => /^[\u4e00-\u9fa5]$/.test(it.str.trim()));
+  const out = new Set<PositionedText>();
+  for (const a of singles) {
+    if (out.has(a)) continue;
+    const column = singles
+      .filter((b) => Math.abs(b.x - a.x) < Math.max(1, a.h * 0.2))
+      .sort((p, q) => q.y - p.y);
+    // 相邻字的间距不超过约两个字高，才算一列竖排文字
+    const runs: PositionedText[][] = [];
+    for (const it of column) {
+      const run = runs.at(-1);
+      if (run && run.at(-1)!.y - it.y <= Math.max(it.h, 1) * 2.2) run.push(it);
+      else runs.push([it]);
+    }
+    for (const run of runs) if (run.length >= 3) run.forEach((it) => out.add(it));
+  }
+  return out;
+}
+
 export function itemsToLines(items: PositionedText[]): string {
+  const vertical = verticalColumnItems(items);
   const sorted = items
-    .filter((it) => it.str.trim())
+    .filter((it) => it.str.trim() && !vertical.has(it))
     .sort((a, b) => b.y - a.y || a.x - b.x);
   const lines: { y: number; h: number; items: PositionedText[] }[] = [];
   for (const it of sorted) {
     const line = lines.at(-1);
-    const tol = Math.max(0.5, 0.25 * Math.min(it.h || 1, line?.h || 1));
+    // 同一行的标签与值字号不同时，基线可能相差约 1/3 字高；发票行距远大于此
+    const tol = Math.max(0.5, 0.4 * Math.min(it.h || 1, line?.h || 1));
     if (line && Math.abs(line.y - it.y) <= tol) line.items.push(it);
     else lines.push({ y: it.y, h: it.h, items: [it] });
   }
@@ -190,6 +233,8 @@ export async function extractPdfText(data: Uint8Array): Promise<string> {
     const items: PositionedText[] = [];
     for (const it of content.items) {
       if (!("str" in it)) continue;
+      // 跳过旋转的文字（如侧边竖排的 “下载次数”）
+      if (Math.abs(it.transform[1]) > 0.01 || Math.abs(it.transform[2]) > 0.01) continue;
       items.push({ str: it.str, x: it.transform[4], y: it.transform[5], h: it.height || Math.abs(it.transform[3]) });
     }
     pages.push(itemsToLines(items));

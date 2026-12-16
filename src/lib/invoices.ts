@@ -107,6 +107,16 @@ export async function listInvoices(f: InvoiceFilters, page: number) {
   return { rows, ...summary };
 }
 
+/** 某年每个月的发票张数（应用除日期外的其他筛选条件），用于月份快速筛选上的标记 */
+export async function monthCounts(f: InvoiceFilters, year: number) {
+  const sql = await db();
+  const where = whereClause(sql, { ...f, from: `${year}-01-01`, to: `${year}-12-31` });
+  const rows = await sql<{ month: number; count: number }[]>`
+    SELECT extract(month FROM i.issue_date)::int AS month, count(*)::int AS count
+    FROM invoices i WHERE ${where} GROUP BY 1`;
+  return new Map(rows.map((r) => [r.month, r.count]));
+}
+
 export async function allInvoicesForExport(f: InvoiceFilters) {
   const sql = await db();
   const where = whereClause(sql, f);
