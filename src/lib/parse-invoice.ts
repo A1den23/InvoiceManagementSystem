@@ -1,0 +1,144 @@
+// 从发票 PDF 提取的文本中尽力识别关键字段（数电发票 / 增值税电子发票）。
+// 识别不到的字段留空，由用户在表单里补全。
+
+export type ParsedInvoice = {
+  invoice_type?: string;
+  invoice_code?: string;
+  invoice_number?: string;
+  issue_date?: string;
+  buyer_name?: string;
+  buyer_tax_id?: string;
+  seller_name?: string;
+  seller_tax_id?: string;
+  item_name?: string;
+  amount?: string;
+  tax_amount?: string;
+  total_amount?: string;
+  tax_rate?: string;
+  category?: string;
+};
+
+const NUM = String.raw`-?\d[\d,]*(?:\.\d{1,2})?`;
+
+function toAmount(s?: string): string | undefined {
+  if (!s) return undefined;
+  const n = Number(s.replace(/,/g, ""));
+  return Number.isFinite(n) ? n.toFixed(2) : undefined;
+}
+
+function pad(n: string) {
+  return n.padStart(2, "0");
+}
+
+const CATEGORY_HINTS: [RegExp, string][] = [
+  [/餐饮|餐费|食品|饮料|酒/, "餐饮"],
+  [/住宿|酒店|宾馆/, "住宿"],
+  [/铁路|客运|运输服务|旅客|交通|出租|网约车|机票|航空|燃油|过路|停车/, "交通"],
+  [/电信|通信|通讯|话费|宽带|流量/, "通讯"],
+  [/软件|信息技术|技术服务|云服务|互联网/, "软件服务"],
+  [/计算机|电子|手机|显示器|配件|数码/, "电子设备"],
+  [/办公|文具|纸|印刷|耗材/, "办公用品"],
+  [/培训|教育|考试|会议/, "培训"],
+  [/医疗|药|诊/, "医疗"],
+];
+
+export function guessCategory(text: string): string | undefined {
+  for (const [re, cat] of CATEGORY_HINTS) if (re.test(text)) return cat;
+  return undefined;
+}
+
+export function parseInvoiceText(raw: string): ParsedInvoice {
+  // 去掉所有空白：PDF 抽出的中文常被拆成 “发 票 号 码”
+  const t = raw.replace(/[\s　]+/g, "");
+  const r: ParsedInvoice = {};
+
+  // 发票类型
+  if (/铁路电子客票/.test(t)) r.invoice_type = "铁路电子客票";
+  else if (/航空运输电子客票行程单/.test(t)) r.invoice_type = "航空运输电子客票行程单";
+  else if (/电子发票[（(]增值税专用发票[）)]/.test(t)) r.invoice_type = "数电发票（增值税专用发票）";
+  else if (/电子发票[（(]普通发票[）)]/.test(t)) r.invoice_type = "数电发票（普通发票）";
+  else if (/增值税电子专用发票/.test(t)) r.invoice_type = "增值税电子专用发票";
+  else if (/增值税电子普通发票/.test(t)) r.invoice_type = "增值税电子普通发票";
+  else if (/增值税专用发票/.test(t)) r.invoice_type = "增值税专用发票（纸质）";
+  else if (/增值税普通发票/.test(t)) r.invoice_type = "增值税普通发票（纸质）";
+
+  const code = t.match(/发票代码[:：]?(\d{10,12})/);
+  if (code) r.invoice_code = code[1];
+
+  const number = t.match(/发票号码[:：]?(\d{8,20})/);
+  if (number) r.invoice_number = number[1];
+
+  const date =
+    t.match(/开票日期[:：]?(\d{4})年(\d{1,2})月(\d{1,2})日/) ??
+    t.match(/开票日期[:：]?(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/) ??
+    t.match(/(\d{4})年(\d{1,2})月(\d{1,2})日/);
+  if (date) r.issue_date = `${date[1]}-${pad(date[2])}-${pad(date[3])}`;
+
+  // 名称：先出现的是购买方，后出现的是销售方；税号按位置归属到它前面最近的名称
+  const stop = "(?=名称|统一社会信用代码|纳税人识别号|地址|开户行|电话|项目名称|货物或应税|规格型号|密码区|销售方|购买方|$)";
+  const nameMatches = [...t.matchAll(new RegExp(`名称[:：]([^:：]{2,60}?)${stop}`, "g"))]
+    .map((m) => ({
+      index: m.index ?? 0,
+      // 旧版发票竖排的“购买方/销售方”字样会混进名称末尾
+      name: m[1].replace(/[购买销售方]{1,2}$/, ""),
+    }))
+    .filter((n) => n.name.length >= 2 && !/^(项目|货物|规格)/.test(n.name));
+  const taxMatches = [...t.matchAll(/(?:统一社会信用代码\/纳税人识别号|纳税人识别号)[:：]?([0-9A-Z]{15,20})/g)];
+  const parties = nameMatches.slice(0, 2).map((n, i, arr) => {
+    const end = arr[i + 1]?.index ?? Infinity;
+    const tax = taxMatches.find((m) => (m.index ?? 0) > n.index && (m.index ?? 0) < end);
+    return { name: n.name, taxId: tax?.[1] };
+  });
+  if (parties[0]) {
+    r.buyer_name = parties[0].name;
+    r.buyer_tax_id = parties[0].taxId;
+  }
+  if (parties[1]) {
+    r.seller_name = parties[1].name;
+    r.seller_tax_id = parties[1].taxId;
+  }
+
+  // 价税合计（小写）
+  const total =
+    t.match(new RegExp(`[（(]小写[）)][:：]?[¥￥]?(${NUM})`)) ??
+    t.match(new RegExp(`价税合计.{0,40}?[¥￥](${NUM})`));
+  if (total) r.total_amount = toAmount(total[1]);
+
+  // 合计 ¥金额 ¥税额（免税时税额为 ***）
+  const sum = t.match(new RegExp(`合计[¥￥](${NUM})[¥￥]?(${NUM}|\\*+)`));
+  if (sum) {
+    r.amount = toAmount(sum[1]);
+    r.tax_amount = /^\*+$/.test(sum[2]) ? "0.00" : toAmount(sum[2]);
+  }
+
+  if (r.total_amount && r.tax_amount && !r.amount) {
+    r.amount = (Number(r.total_amount) - Number(r.tax_amount)).toFixed(2);
+  }
+  if (r.total_amount && !r.amount && !r.tax_amount) {
+    r.amount = r.total_amount;
+    r.tax_amount = "0.00";
+  }
+
+  // 税率在原始文本中匹配（压缩空白后数字会粘连）
+  const rate = raw.match(/(?<![\d.])(\d{1,2}(?:\.\d)?)\s*%/);
+  if (rate) r.tax_rate = `${rate[1]}%`;
+  else if (/免税|不征税/.test(t)) r.tax_rate = "免税";
+
+  // 项目名称：形如 *餐饮服务*餐饮服务
+  const item = t.match(/\*([^*\d¥￥]{1,20})\*([^*¥￥]{1,30}?)(?=\d|[¥￥]|$|\*)/);
+  if (item) r.item_name = `*${item[1]}*${item[2]}`;
+
+  r.category = guessCategory(r.item_name ?? "") ?? guessCategory(r.invoice_type ?? "") ?? guessCategory(r.seller_name ?? "");
+
+  for (const k of Object.keys(r) as (keyof ParsedInvoice)[]) {
+    if (r[k] === undefined || r[k] === "") delete r[k];
+  }
+  return r;
+}
+
+export async function extractPdfText(data: Uint8Array): Promise<string> {
+  const { extractText, getDocumentProxy } = await import("unpdf");
+  const pdf = await getDocumentProxy(data);
+  const { text } = await extractText(pdf, { mergePages: true });
+  return text;
+}

@@ -1,0 +1,179 @@
+import "server-only";
+import { db } from "./db";
+import { isStatus, type InvoiceStatus } from "./constants";
+
+export type Invoice = {
+  id: number;
+  invoice_type: string;
+  invoice_code: string;
+  invoice_number: string;
+  issue_date: string;
+  seller_name: string;
+  seller_tax_id: string;
+  buyer_name: string;
+  buyer_tax_id: string;
+  item_name: string;
+  amount: string;
+  tax_amount: string;
+  total_amount: string;
+  tax_rate: string;
+  category: string;
+  status: InvoiceStatus;
+  reimbursed_at: string | null;
+  notes: string;
+  created_at: Date;
+  updated_at: Date;
+};
+
+export type InvoiceListItem = Invoice & { attachment_count: number };
+
+export type AttachmentMeta = {
+  id: number;
+  invoice_id: number;
+  filename: string;
+  mime_type: string;
+  size: number;
+  created_at: Date;
+};
+
+export type InvoiceFilters = {
+  q?: string;
+  status?: string;
+  category?: string;
+  type?: string;
+  from?: string;
+  to?: string;
+};
+
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+export function parseFilters(sp: Record<string, string | string[] | undefined>): InvoiceFilters {
+  const pick = (k: string) => {
+    const v = sp[k];
+    const s = (Array.isArray(v) ? v[0] : v)?.trim();
+    return s ? s : undefined;
+  };
+  const from = pick("from");
+  const to = pick("to");
+  return {
+    q: pick("q"),
+    status: isStatus(pick("status")) ? pick("status") : undefined,
+    category: pick("category"),
+    type: pick("type"),
+    from: from && DATE_RE.test(from) ? from : undefined,
+    to: to && DATE_RE.test(to) ? to : undefined,
+  };
+}
+
+type Sql = Awaited<ReturnType<typeof db>>;
+
+// 注意：返回的是未执行的 SQL 片段，不能在 async 函数中返回（会被当作 thenable 直接执行）
+function whereClause(sql: Sql, f: InvoiceFilters) {
+  const conds = [sql`TRUE`];
+  if (f.q) {
+    const like = `%${f.q.replace(/[\\%_]/g, (m) => "\\" + m)}%`;
+    conds.push(sql`(
+      i.invoice_number ILIKE ${like} OR i.invoice_code ILIKE ${like}
+      OR i.seller_name ILIKE ${like} OR i.buyer_name ILIKE ${like}
+      OR i.item_name ILIKE ${like} OR i.notes ILIKE ${like}
+    )`);
+  }
+  if (f.status) conds.push(sql`i.status = ${f.status}`);
+  if (f.category) conds.push(sql`i.category = ${f.category}`);
+  if (f.type) conds.push(sql`i.invoice_type = ${f.type}`);
+  if (f.from) conds.push(sql`i.issue_date >= ${f.from}`);
+  if (f.to) conds.push(sql`i.issue_date <= ${f.to}`);
+  return conds.reduce((acc, c) => sql`${acc} AND ${c}`);
+}
+
+export const PAGE_SIZE = 20;
+
+export async function listInvoices(f: InvoiceFilters, page: number) {
+  const sql = await db();
+  const where = whereClause(sql, f);
+  const offset = (Math.max(1, page) - 1) * PAGE_SIZE;
+  const [rows, [summary]] = await Promise.all([
+    sql<InvoiceListItem[]>`
+      SELECT i.*, (SELECT count(*)::int FROM attachments a WHERE a.invoice_id = i.id) AS attachment_count
+      FROM invoices i WHERE ${where}
+      ORDER BY i.issue_date DESC, i.id DESC
+      LIMIT ${PAGE_SIZE} OFFSET ${offset}`,
+    sql<{ count: number; total: string; tax: string }[]>`
+      SELECT count(*)::int AS count,
+             COALESCE(sum(i.total_amount), 0) AS total,
+             COALESCE(sum(i.tax_amount), 0) AS tax
+      FROM invoices i WHERE ${where}`,
+  ]);
+  return { rows, ...summary };
+}
+
+export async function allInvoicesForExport(f: InvoiceFilters) {
+  const sql = await db();
+  const where = whereClause(sql, f);
+  return sql<Invoice[]>`
+    SELECT i.* FROM invoices i WHERE ${where}
+    ORDER BY i.issue_date DESC, i.id DESC`;
+}
+
+export async function getInvoice(id: number) {
+  const sql = await db();
+  const [invoice] = await sql<Invoice[]>`SELECT * FROM invoices WHERE id = ${id}`;
+  if (!invoice) return null;
+  const attachments = await sql<AttachmentMeta[]>`
+    SELECT id, invoice_id, filename, mime_type, size, created_at
+    FROM attachments WHERE invoice_id = ${id} ORDER BY id`;
+  return { invoice, attachments };
+}
+
+export async function findDuplicate(code: string, number: string, excludeId?: number) {
+  const sql = await db();
+  const [row] = await sql<{ id: number }[]>`
+    SELECT id FROM invoices
+    WHERE invoice_code = ${code} AND invoice_number = ${number}
+      AND id <> ${excludeId ?? 0}
+    LIMIT 1`;
+  return row?.id ?? null;
+}
+
+export async function getAttachment(id: number) {
+  const sql = await db();
+  const [row] = await sql<(AttachmentMeta & { data: Buffer })[]>`
+    SELECT * FROM attachments WHERE id = ${id}`;
+  return row ?? null;
+}
+
+export async function getDashboard(year: number) {
+  const sql = await db();
+  const start = `${year}-01-01`;
+  const end = `${year + 1}-01-01`;
+  const [[yearSum], monthly, categories, [outstanding], recent, years] = await Promise.all([
+    sql<{ count: number; total: string; tax: string }[]>`
+      SELECT count(*)::int AS count, COALESCE(sum(total_amount),0) AS total, COALESCE(sum(tax_amount),0) AS tax
+      FROM invoices WHERE issue_date >= ${start} AND issue_date < ${end}`,
+    sql<{ month: number; count: number; total: string }[]>`
+      SELECT extract(month FROM issue_date)::int AS month, count(*)::int AS count, sum(total_amount) AS total
+      FROM invoices WHERE issue_date >= ${start} AND issue_date < ${end}
+      GROUP BY 1 ORDER BY 1`,
+    sql<{ category: string; count: number; total: string }[]>`
+      SELECT category, count(*)::int AS count, sum(total_amount) AS total
+      FROM invoices WHERE issue_date >= ${start} AND issue_date < ${end}
+      GROUP BY 1 ORDER BY sum(total_amount) DESC`,
+    sql<{ pending_count: number; pending_total: string; submitted_count: number; submitted_total: string }[]>`
+      SELECT count(*) FILTER (WHERE status = 'pending')::int AS pending_count,
+             COALESCE(sum(total_amount) FILTER (WHERE status = 'pending'), 0) AS pending_total,
+             count(*) FILTER (WHERE status = 'submitted')::int AS submitted_count,
+             COALESCE(sum(total_amount) FILTER (WHERE status = 'submitted'), 0) AS submitted_total
+      FROM invoices`,
+    sql<Invoice[]>`SELECT * FROM invoices ORDER BY created_at DESC LIMIT 6`,
+    sql<{ year: number }[]>`
+      SELECT DISTINCT extract(year FROM issue_date)::int AS year FROM invoices ORDER BY 1 DESC`,
+  ]);
+  return { yearSum, monthly, categories, outstanding, recent, years: years.map((y) => y.year) };
+}
+
+export async function categoryOptions(): Promise<string[]> {
+  const sql = await db();
+  const rows = await sql<{ category: string }[]>`
+    SELECT category FROM invoices GROUP BY category ORDER BY count(*) DESC`;
+  return rows.map((r) => r.category);
+}
