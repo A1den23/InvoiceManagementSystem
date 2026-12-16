@@ -101,10 +101,10 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
           accent
         />
         <Stat
-          label="报销中"
-          value={`¥${formatMoney(d.outstanding.submitted_total)}`}
-          sub={`${d.outstanding.submitted_count} 张已提交`}
-          href="/invoices?status=submitted"
+          label={`${periodLabel}已报销`}
+          value={`¥${formatMoney(d.periodSum.reimbursed_total)}`}
+          sub={`${d.periodSum.reimbursed_count} 张已报销`}
+          href={`/invoices?status=reimbursed&${listRange}`}
         />
       </div>
 

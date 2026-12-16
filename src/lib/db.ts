@@ -37,6 +37,8 @@ CREATE TABLE IF NOT EXISTS attachments (
   created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS attachments_invoice_idx ON attachments (invoice_id);
+-- 已移除 “报销中” 状态：旧数据归为 “未报销”
+UPDATE invoices SET status = 'pending' WHERE status = 'submitted';
 `;
 
 type Sql = postgres.Sql;

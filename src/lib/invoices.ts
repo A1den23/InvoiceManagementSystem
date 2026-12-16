@@ -170,8 +170,10 @@ export async function getDashboard(year: number, month?: number) {
   const yearRange = periodRange(year);
   const { from, to } = periodRange(year, month);
   const [[periodSum], monthly, categories, [outstanding], recent, years] = await Promise.all([
-    sql<{ count: number; total: string; tax: string }[]>`
-      SELECT count(*)::int AS count, COALESCE(sum(total_amount),0) AS total, COALESCE(sum(tax_amount),0) AS tax
+    sql<{ count: number; total: string; tax: string; reimbursed_count: number; reimbursed_total: string }[]>`
+      SELECT count(*)::int AS count, COALESCE(sum(total_amount),0) AS total, COALESCE(sum(tax_amount),0) AS tax,
+             count(*) FILTER (WHERE status = 'reimbursed')::int AS reimbursed_count,
+             COALESCE(sum(total_amount) FILTER (WHERE status = 'reimbursed'), 0) AS reimbursed_total
       FROM invoices WHERE issue_date >= ${from} AND issue_date < ${to}`,
     sql<{ month: number; count: number; total: string }[]>`
       SELECT extract(month FROM issue_date)::int AS month, count(*)::int AS count, sum(total_amount) AS total
@@ -181,11 +183,9 @@ export async function getDashboard(year: number, month?: number) {
       SELECT category, count(*)::int AS count, sum(total_amount) AS total
       FROM invoices WHERE issue_date >= ${from} AND issue_date < ${to}
       GROUP BY 1 ORDER BY sum(total_amount) DESC`,
-    sql<{ pending_count: number; pending_total: string; submitted_count: number; submitted_total: string }[]>`
+    sql<{ pending_count: number; pending_total: string }[]>`
       SELECT count(*) FILTER (WHERE status = 'pending')::int AS pending_count,
-             COALESCE(sum(total_amount) FILTER (WHERE status = 'pending'), 0) AS pending_total,
-             count(*) FILTER (WHERE status = 'submitted')::int AS submitted_count,
-             COALESCE(sum(total_amount) FILTER (WHERE status = 'submitted'), 0) AS submitted_total
+             COALESCE(sum(total_amount) FILTER (WHERE status = 'pending'), 0) AS pending_total
       FROM invoices`,
     month
       ? sql<Invoice[]>`

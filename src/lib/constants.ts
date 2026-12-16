@@ -28,7 +28,6 @@ export const CATEGORIES = [
 
 export const STATUSES = {
   pending: { label: "未报销", className: "bg-amber-50 text-amber-800 ring-amber-200" },
-  submitted: { label: "报销中", className: "bg-sky-50 text-sky-800 ring-sky-200" },
   reimbursed: { label: "已报销", className: "bg-emerald-50 text-emerald-800 ring-emerald-200" },
   none: { label: "无需报销", className: "bg-stone-100 text-stone-600 ring-stone-200" },
 } as const;
