@@ -23,6 +23,7 @@ export type InvoiceFormValues = {
   total_amount: string;
   tax_rate: string;
   category: string;
+  person: string;
   status: string;
   reimbursed_at: string;
   notes: string;
@@ -36,10 +37,12 @@ const isNum = (s: string) => s.trim() !== "" && Number.isFinite(toNum(s));
 export function InvoiceForm({
   initial,
   categories,
+  people = [],
   existingAttachments = 0,
 }: {
   initial: InvoiceFormValues;
   categories: string[];
+  people?: string[];
   existingAttachments?: number;
 }) {
   const [state, action, saving] = useActionState(saveInvoice, undefined);
@@ -261,8 +264,41 @@ export function InvoiceForm({
       </section>
 
       {/* 报销 */}
-      <section className="card grid grid-cols-1 gap-4 p-5 sm:grid-cols-2">
-        <h2 className="font-medium sm:col-span-2">报销</h2>
+      <section className="card grid grid-cols-1 gap-4 p-5 sm:grid-cols-3">
+        <h2 className="font-medium sm:col-span-3">报销</h2>
+        <div>
+          <Field label="报销人">
+            <input
+              name="person"
+              list="person-list"
+              value={v.person}
+              onChange={set("person")}
+              maxLength={30}
+              placeholder="谁的发票"
+              autoComplete="off"
+              className="input"
+            />
+            <datalist id="person-list">
+              {people.map((p) => <option key={p} value={p} />)}
+            </datalist>
+          </Field>
+          {people.length > 0 && (
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {people.slice(0, 8).map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => setV((prev) => ({ ...prev, person: prev.person === p ? "" : p }))}
+                  className={`rounded-full px-2.5 py-0.5 text-xs ring-1 ring-inset transition ${
+                    v.person === p ? "bg-ink text-white ring-ink" : "text-stone-600 ring-stone-200 hover:bg-stone-50"
+                  }`}
+                >
+                  {p}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
         <Field label="报销状态">
           <select name="status" value={v.status} onChange={set("status")} className="input">
             {Object.entries(STATUSES).map(([k, s]) => <option key={k} value={k}>{s.label}</option>)}
@@ -273,7 +309,7 @@ export function InvoiceForm({
             <input type="date" name="reimbursed_at" value={v.reimbursed_at} onChange={set("reimbursed_at")} className="input num" />
           </Field>
         ) : <div className="hidden sm:block" />}
-        <Field label="备注" className="sm:col-span-2">
+        <Field label="备注" className="sm:col-span-3">
           <textarea name="notes" rows={3} value={v.notes} onChange={set("notes")} className="input" placeholder="出差事由、报销单号等" />
         </Field>
       </section>

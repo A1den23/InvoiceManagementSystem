@@ -17,7 +17,7 @@ export async function GET(request: Request) {
 
   const header = [
     "开票日期", "发票类型", "发票代码", "发票号码", "销售方", "销售方税号", "购买方", "购买方税号",
-    "项目名称", "金额", "税率", "税额", "价税合计", "分类", "报销状态", "报销日期", "备注",
+    "项目名称", "金额", "税率", "税额", "价税合计", "分类", "报销人", "报销状态", "报销日期", "备注",
   ];
   const lines = [header.join(",")];
   for (const r of rows) {
@@ -25,7 +25,7 @@ export async function GET(request: Request) {
       [
         r.issue_date, r.invoice_type, r.invoice_code, r.invoice_number, r.seller_name, r.seller_tax_id,
         r.buyer_name, r.buyer_tax_id, r.item_name, r.amount, r.tax_rate, r.tax_amount, r.total_amount,
-        r.category, STATUSES[r.status as keyof typeof STATUSES]?.label ?? r.status, r.reimbursed_at ?? "", r.notes,
+        r.category, r.person, STATUSES[r.status as keyof typeof STATUSES]?.label ?? r.status, r.reimbursed_at ?? "", r.notes,
       ].map(csvCell).join(","),
     );
   }

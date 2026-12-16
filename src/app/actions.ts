@@ -1,11 +1,12 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { checkPassword, endSession, requireAuth, startSession } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { findDuplicate } from "@/lib/invoices";
-import { ACCEPTED_MIME, INVOICE_TYPES, MAX_FILE_BYTES, isStatus } from "@/lib/constants";
+import { ACCEPTED_MIME, INVOICE_TYPES, LAST_PERSON_COOKIE, MAX_FILE_BYTES, isStatus } from "@/lib/constants";
 import { todayCN } from "@/lib/format";
 
 export type FormState = { error?: string; duplicateId?: number } | undefined;
@@ -60,6 +61,7 @@ type InvoiceInput = {
   total_amount: string;
   tax_rate: string;
   category: string;
+  person: string;
   status: string;
   reimbursed_at: string | null;
   notes: string;
@@ -101,6 +103,7 @@ function readInvoice(fd: FormData): { data?: InvoiceInput; error?: string } {
       total_amount,
       tax_rate: str(fd, "tax_rate", 20),
       category: str(fd, "category", 30) || "其他",
+      person: str(fd, "person", 30),
       status: isStatus(status) ? status : "pending",
       reimbursed_at:
         status === "reimbursed"
@@ -171,6 +174,12 @@ export async function saveInvoice(_prev: FormState, fd: FormData): Promise<FormS
     throw e;
   }
 
+  (await cookies()).set(LAST_PERSON_COOKIE, encodeURIComponent(data.person), {
+    httpOnly: true,
+    sameSite: "lax",
+    path: "/",
+    maxAge: 60 * 60 * 24 * 365,
+  });
   revalidatePath("/", "layout");
   redirect(`/invoices/${savedId}`);
 }
@@ -211,6 +220,10 @@ export async function bulkAction(fd: FormData) {
   const sql = await db();
   if (action === "delete") {
     await sql`DELETE FROM invoices WHERE id IN ${sql(ids)}`;
+  } else if (action === "person") {
+    // value 为空表示清除报销人
+    const person = str(fd, "value", 30);
+    await sql`UPDATE invoices SET person = ${person}, updated_at = now() WHERE id IN ${sql(ids)}`;
   } else if (action === "category") {
     const category = str(fd, "value", 30);
     if (category) {

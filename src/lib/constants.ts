@@ -40,3 +40,6 @@ export function isStatus(v: unknown): v is InvoiceStatus {
 
 export const MAX_FILE_BYTES = 4 * 1024 * 1024;
 export const ACCEPTED_MIME = ["application/pdf", "image/png", "image/jpeg", "image/webp"];
+
+/** 记住上一次录入的报销人，新建发票时作为默认值 */
+export const LAST_PERSON_COOKIE = "invoice_last_person";

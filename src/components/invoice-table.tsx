@@ -8,7 +8,15 @@ import { formatMoney } from "@/lib/format";
 import { StatusBadge } from "./status-badge";
 import type { InvoiceListItem } from "@/lib/invoices";
 
-export function InvoiceTable({ rows, categories }: { rows: InvoiceListItem[]; categories: string[] }) {
+export function InvoiceTable({
+  rows,
+  categories,
+  people,
+}: {
+  rows: InvoiceListItem[];
+  categories: string[];
+  people: string[];
+}) {
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [pending, startTransition] = useTransition();
   const allChecked = rows.length > 0 && rows.every((r) => selected.has(r.id));
@@ -27,7 +35,7 @@ export function InvoiceTable({ rows, categories }: { rows: InvoiceListItem[]; ca
     if (action === "delete" && !confirm(`确定删除选中的 ${selected.size} 张发票？附件会一并删除，且无法恢复。`)) return;
     const fd = new FormData();
     fd.set("action", action);
-    if (value) fd.set("value", value);
+    if (value !== undefined) fd.set("value", value);
     selected.forEach((id) => fd.append("ids", String(id)));
     startTransition(async () => {
       await bulkAction(fd);
@@ -67,6 +75,29 @@ export function InvoiceTable({ rows, categories }: { rows: InvoiceListItem[]; ca
             ))}
             <option value="__new__">新分类…</option>
           </select>
+          <select
+            aria-label="修改报销人"
+            disabled={pending}
+            value=""
+            onChange={(e) => {
+              let person = e.target.value;
+              if (person === "__new__") {
+                const input = prompt("输入报销人姓名");
+                if (input === null) return;
+                person = input.trim().slice(0, 30);
+                if (!person) return;
+              }
+              run("person", person === "__clear__" ? "" : person);
+            }}
+            className="rounded-md border border-stone-300 bg-white py-1 pl-2.5 pr-7 text-xs text-stone-800 hover:bg-stone-50 disabled:opacity-50"
+          >
+            <option value="" disabled>修改报销人为…</option>
+            {people.map((p) => (
+              <option key={p} value={p}>{p}</option>
+            ))}
+            <option value="__new__">新报销人…</option>
+            <option value="__clear__">清除报销人</option>
+          </select>
           <button type="button" disabled={pending} onClick={() => run("delete")} className="btn-danger px-2.5 py-1 text-xs">
             删除
           </button>
@@ -102,7 +133,7 @@ export function InvoiceTable({ rows, categories }: { rows: InvoiceListItem[]; ca
               </div>
               <div className="mt-1 flex items-center justify-between gap-2">
                 <span className="num truncate text-xs text-stone-500">
-                  {r.issue_date} · {r.category}{r.attachment_count > 0 ? " · 📎" : ""}
+                  {r.person ? `${r.person} · ` : ""}{r.issue_date} · {r.category}{r.attachment_count > 0 ? " · 📎" : ""}
                 </span>
                 <StatusBadge status={r.status} />
               </div>
@@ -113,7 +144,7 @@ export function InvoiceTable({ rows, categories }: { rows: InvoiceListItem[]; ca
       {/* 给手机底部固定的批量操作栏留出空间，避免挡住最后几行 */}
       {selected.size > 0 && <div className="h-36 sm:hidden" aria-hidden />}
       <div className="hidden overflow-x-auto sm:block">
-        <table className="w-full min-w-[760px] text-sm">
+        <table className="w-full min-w-[840px] text-sm">
           <thead className="bg-stone-50/60 text-left text-xs text-stone-500">
             <tr>
               <th className="w-10 px-4 py-2.5">
@@ -127,6 +158,7 @@ export function InvoiceTable({ rows, categories }: { rows: InvoiceListItem[]; ca
               </th>
               <th className="px-2 py-2.5 font-medium">开票日期</th>
               <th className="px-2 py-2.5 font-medium">销售方 / 项目</th>
+              <th className="px-2 py-2.5 font-medium">报销人</th>
               <th className="px-2 py-2.5 font-medium">分类</th>
               <th className="px-2 py-2.5 font-medium">发票号码</th>
               <th className="px-2 py-2.5 text-right font-medium">价税合计</th>
@@ -152,6 +184,9 @@ export function InvoiceTable({ rows, categories }: { rows: InvoiceListItem[]; ca
                     {r.seller_name || "（未填写销售方）"}
                   </Link>
                   <div className="truncate text-xs text-stone-500">{r.item_name || r.invoice_type}</div>
+                </td>
+                <td className="max-w-24 truncate whitespace-nowrap px-2 py-2.5 text-stone-700" title={r.person}>
+                  {r.person || <span className="text-stone-300">—</span>}
                 </td>
                 <td className="whitespace-nowrap px-2 py-2.5 text-stone-600">{r.category}</td>
                 <td className="num whitespace-nowrap px-2 py-2.5 font-mono text-xs text-stone-600">{r.invoice_number}</td>

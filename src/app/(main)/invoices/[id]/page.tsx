@@ -26,6 +26,9 @@ export default async function InvoiceDetailPage({ params }: PageProps<"/invoices
           <h1 className="mt-2 truncate text-2xl font-semibold tracking-tight">{i.seller_name || "（未填写销售方）"}</h1>
           <div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-stone-500">
             <StatusBadge status={i.status} />
+            {i.person && (
+              <span className="rounded-full bg-stone-200/70 px-2 py-0.5 text-xs font-medium text-stone-700">{i.person}</span>
+            )}
             <span>{i.invoice_type}</span>
             <span>·</span>
             <span>{i.category}</span>
@@ -78,6 +81,7 @@ export default async function InvoiceDetailPage({ params }: PageProps<"/invoices
 
           <section className="card p-5">
             <dl className="space-y-3 text-sm">
+              <Row label="报销人" value={i.person} />
               <Row label="开票日期" value={i.issue_date} mono />
               <Row label="发票号码" value={i.invoice_number} mono />
               {i.invoice_code && <Row label="发票代码" value={i.invoice_code} mono />}

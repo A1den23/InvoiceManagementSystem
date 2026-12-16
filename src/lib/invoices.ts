@@ -19,6 +19,7 @@ export type Invoice = {
   tax_rate: string;
   category: string;
   status: InvoiceStatus;
+  person: string;
   reimbursed_at: string | null;
   notes: string;
   created_at: Date;
@@ -36,8 +37,12 @@ export type AttachmentMeta = {
   created_at: Date;
 };
 
+/** 人员筛选中表示 “未指定报销人” 的取值 */
+export const NO_PERSON = "__none__";
+
 export type InvoiceFilters = {
   q?: string;
+  person?: string;
   status?: string;
   category?: string;
   type?: string;
@@ -57,6 +62,7 @@ export function parseFilters(sp: Record<string, string | string[] | undefined>):
   const to = pick("to");
   return {
     q: pick("q"),
+    person: pick("person"),
     status: isStatus(pick("status")) ? pick("status") : undefined,
     category: pick("category"),
     type: pick("type"),
@@ -75,9 +81,10 @@ function whereClause(sql: Sql, f: InvoiceFilters) {
     conds.push(sql`(
       i.invoice_number ILIKE ${like} OR i.invoice_code ILIKE ${like}
       OR i.seller_name ILIKE ${like} OR i.buyer_name ILIKE ${like}
-      OR i.item_name ILIKE ${like} OR i.notes ILIKE ${like}
+      OR i.item_name ILIKE ${like} OR i.notes ILIKE ${like} OR i.person ILIKE ${like}
     )`);
   }
+  if (f.person) conds.push(sql`i.person = ${f.person === NO_PERSON ? "" : f.person}`);
   if (f.status) conds.push(sql`i.status = ${f.status}`);
   if (f.category) conds.push(sql`i.category = ${f.category}`);
   if (f.type) conds.push(sql`i.invoice_type = ${f.type}`);
@@ -165,37 +172,46 @@ export function periodRange(year: number, month?: number) {
   };
 }
 
-export async function getDashboard(year: number, month?: number) {
+export async function getDashboard(year: number, month?: number, person?: string) {
   const sql = await db();
   const yearRange = periodRange(year);
   const { from, to } = periodRange(year, month);
-  const [[periodSum], monthly, categories, [outstanding], recent, years] = await Promise.all([
+  // 选中人员时，所有统计都只算这个人的发票
+  const p = person === undefined ? sql`` : sql`AND person = ${person === NO_PERSON ? "" : person}`;
+  const [[periodSum], monthly, categories, [outstanding], recent, years, people] = await Promise.all([
     sql<{ count: number; total: string; tax: string; reimbursed_count: number; reimbursed_total: string }[]>`
       SELECT count(*)::int AS count, COALESCE(sum(total_amount),0) AS total, COALESCE(sum(tax_amount),0) AS tax,
              count(*) FILTER (WHERE status = 'reimbursed')::int AS reimbursed_count,
              COALESCE(sum(total_amount) FILTER (WHERE status = 'reimbursed'), 0) AS reimbursed_total
-      FROM invoices WHERE issue_date >= ${from} AND issue_date < ${to}`,
+      FROM invoices WHERE issue_date >= ${from} AND issue_date < ${to} ${p}`,
     sql<{ month: number; count: number; total: string }[]>`
       SELECT extract(month FROM issue_date)::int AS month, count(*)::int AS count, sum(total_amount) AS total
-      FROM invoices WHERE issue_date >= ${yearRange.from} AND issue_date < ${yearRange.to}
+      FROM invoices WHERE issue_date >= ${yearRange.from} AND issue_date < ${yearRange.to} ${p}
       GROUP BY 1 ORDER BY 1`,
     sql<{ category: string; count: number; total: string }[]>`
       SELECT category, count(*)::int AS count, sum(total_amount) AS total
-      FROM invoices WHERE issue_date >= ${from} AND issue_date < ${to}
+      FROM invoices WHERE issue_date >= ${from} AND issue_date < ${to} ${p}
       GROUP BY 1 ORDER BY sum(total_amount) DESC`,
     sql<{ pending_count: number; pending_total: string }[]>`
       SELECT count(*) FILTER (WHERE status = 'pending')::int AS pending_count,
              COALESCE(sum(total_amount) FILTER (WHERE status = 'pending'), 0) AS pending_total
-      FROM invoices`,
+      FROM invoices WHERE TRUE ${p}`,
     month
       ? sql<Invoice[]>`
-          SELECT * FROM invoices WHERE issue_date >= ${from} AND issue_date < ${to}
+          SELECT * FROM invoices WHERE issue_date >= ${from} AND issue_date < ${to} ${p}
           ORDER BY issue_date DESC, id DESC LIMIT 10`
-      : sql<Invoice[]>`SELECT * FROM invoices ORDER BY created_at DESC LIMIT 6`,
+      : sql<Invoice[]>`SELECT * FROM invoices WHERE TRUE ${p} ORDER BY created_at DESC LIMIT 6`,
     sql<{ year: number }[]>`
       SELECT DISTINCT extract(year FROM issue_date)::int AS year FROM invoices ORDER BY 1 DESC`,
+    // 每个人的待报销金额（不受人员筛选影响），按金额从高到低
+    sql<{ person: string; count: number; pending_count: number; pending_total: string }[]>`
+      SELECT person, count(*)::int AS count,
+             count(*) FILTER (WHERE status = 'pending')::int AS pending_count,
+             COALESCE(sum(total_amount) FILTER (WHERE status = 'pending'), 0) AS pending_total
+      FROM invoices GROUP BY person
+      ORDER BY COALESCE(sum(total_amount) FILTER (WHERE status = 'pending'), 0) DESC, count(*) DESC`,
   ]);
-  return { periodSum, monthly, categories, outstanding, recent, years: years.map((y) => y.year) };
+  return { periodSum, monthly, categories, outstanding, recent, years: years.map((y) => y.year), people };
 }
 
 export async function categoryOptions(): Promise<string[]> {
@@ -203,4 +219,12 @@ export async function categoryOptions(): Promise<string[]> {
   const rows = await sql<{ category: string }[]>`
     SELECT category FROM invoices GROUP BY category ORDER BY count(*) DESC`;
   return rows.map((r) => r.category);
+}
+
+/** 已使用过的报销人，按使用次数排序（不含空值） */
+export async function personOptions(): Promise<string[]> {
+  const sql = await db();
+  const rows = await sql<{ person: string }[]>`
+    SELECT person FROM invoices WHERE person <> '' GROUP BY person ORDER BY count(*) DESC, person`;
+  return rows.map((r) => r.person);
 }

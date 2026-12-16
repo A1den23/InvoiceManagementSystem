@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { getDashboard, periodRange } from "@/lib/invoices";
+import { NO_PERSON, getDashboard, periodRange } from "@/lib/invoices";
 import { formatMoney, todayCN } from "@/lib/format";
 import { MonthlyChart } from "@/components/monthly-chart";
 import { StatusBadge } from "@/components/status-badge";
@@ -14,8 +14,15 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
   const m = Number(sp.month);
   const month = Number.isInteger(m) && m >= 1 && m <= 12 ? m : undefined;
   const currentMonth = Number(today.slice(5, 7));
+  const person = typeof sp.person === "string" && sp.person.trim() ? sp.person.trim() : undefined;
 
-  const d = await getDashboard(year, month);
+  const d = await getDashboard(year, month, person);
+  const named = d.people.filter((p) => p.person);
+  const unassigned = d.people.find((p) => !p.person);
+  const maxPending = Math.max(1, ...d.people.map((p) => Number(p.pending_total)));
+  const personLabel = person === NO_PERSON ? "未指定报销人" : person;
+  // 跳转到发票列表时带上当前选中的报销人
+  const pq = person ? `&person=${encodeURIComponent(person)}` : "";
   const years = Array.from(new Set([thisYear, year, ...d.years])).sort((a, b) => b - a);
   const monthly = Array.from({ length: 12 }, (_, i) => {
     const m = d.monthly.find((x) => x.month === i + 1);
@@ -29,10 +36,11 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
   // 列表页的日期筛选是闭区间，结束日取该期间最后一天
   const lastDay = new Date(Date.parse(range.to + "T00:00:00Z") - 86400000).toISOString().slice(0, 10);
   const listRange = `from=${range.from}&to=${lastDay}`;
-  const href = (yy: number, mm?: number) => {
+  const href = (yy: number, mm?: number, pp: string | undefined = person) => {
     const q = new URLSearchParams();
     if (yy !== thisYear) q.set("year", String(yy));
     if (mm) q.set("month", String(mm));
+    if (pp) q.set("person", pp);
     const qs = q.toString();
     return qs ? `/?${qs}` : "/";
   };
@@ -42,7 +50,9 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">概览</h1>
-          <p className="mt-1 text-sm text-stone-500">按开票日期统计</p>
+          <p className="mt-1 text-sm text-stone-500">
+            按开票日期统计{personLabel && <> · <span className="font-medium text-ink">{personLabel}</span></>}
+          </p>
         </div>
         <div className="flex gap-1 rounded-lg border border-stone-200 bg-white p-1 text-sm">
           {years.slice(0, 5).map((yy) => (
@@ -90,6 +100,32 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
         </div>
       </nav>
 
+      {named.length > 0 && (
+        <nav id="person-picker" aria-label="选择报销人" className="-mx-4 -mt-3 overflow-x-auto px-4 sm:mx-0 sm:px-0">
+          <ScrollActiveIntoView selector="#person-picker" dep={person} />
+          <div className="flex w-max items-center gap-1 rounded-lg border border-stone-200 bg-white p-1 text-sm">
+            <span className="px-2 text-xs text-stone-400">报销人</span>
+            {[{ key: undefined, label: "全部" }, ...named.map((p) => ({ key: p.person, label: p.person })), ...(unassigned ? [{ key: NO_PERSON, label: "未指定" }] : [])].map(
+              ({ key, label }) => {
+                const active = person === key;
+                return (
+                  <Link
+                    key={label}
+                    href={href(year, month, key)}
+                    aria-current={active ? "page" : undefined}
+                    className={`shrink-0 rounded-md px-2.5 py-1 ${
+                      active ? "bg-ink text-white" : key === NO_PERSON ? "text-stone-400 hover:bg-stone-100" : "text-stone-600 hover:bg-stone-100"
+                    }`}
+                  >
+                    {label}
+                  </Link>
+                );
+              },
+            )}
+          </div>
+        </nav>
+      )}
+
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat label={`${periodLabel}合计`} value={`¥${formatMoney(periodTotal)}`} sub={`${d.periodSum.count} 张发票`} />
         <Stat label={`${periodLabel}税额`} value={`¥${formatMoney(d.periodSum.tax)}`} sub="可抵扣参考" />
@@ -97,14 +133,14 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
           label="待报销"
           value={`¥${formatMoney(d.outstanding.pending_total)}`}
           sub={`${d.outstanding.pending_count} 张未报销`}
-          href="/invoices?status=pending"
+          href={`/invoices?status=pending${pq}`}
           accent
         />
         <Stat
           label={`${periodLabel}已报销`}
           value={`¥${formatMoney(d.periodSum.reimbursed_total)}`}
           sub={`${d.periodSum.reimbursed_count} 张已报销`}
-          href={`/invoices?status=reimbursed&${listRange}`}
+          href={`/invoices?status=reimbursed&${listRange}${pq}`}
         />
       </div>
 
@@ -118,7 +154,7 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
               <span className="num text-xs text-stone-500">本月 ¥{formatMoney(thisMonth.total)}</span>
             ) : null}
           </div>
-          <MonthlyChart data={monthly} year={year} selected={month} defaultYear={thisYear} />
+          <MonthlyChart data={monthly} year={year} selected={month} defaultYear={thisYear} person={person} />
         </section>
 
         <section className="card p-5 lg:col-span-2">
@@ -132,7 +168,7 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
                 return (
                   <li key={c.category}>
                     <Link
-                      href={`/invoices?category=${encodeURIComponent(c.category)}&${listRange}`}
+                      href={`/invoices?category=${encodeURIComponent(c.category)}&${listRange}${pq}`}
                       className="group block"
                       title={`${c.category}：${c.count} 张，¥${formatMoney(total)}`}
                     >
@@ -160,15 +196,58 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
         </section>
       </div>
 
+      {named.length > 0 && (
+        <section className="card p-5">
+          <div className="mb-4 flex items-baseline justify-between">
+            <h2 className="font-medium">待报销 · 按人员</h2>
+            <span className="text-xs text-stone-400">全部未报销发票</span>
+          </div>
+          <ul className="grid gap-x-8 gap-y-3 sm:grid-cols-2">
+            {[...named, ...(unassigned ? [unassigned] : [])].map((p) => {
+              const key = p.person || NO_PERSON;
+              const total = Number(p.pending_total);
+              const active = person === key;
+              return (
+                <li key={key}>
+                  <Link
+                    href={`/invoices?status=pending&person=${encodeURIComponent(key)}`}
+                    className="group block"
+                    title={`${p.person || "未指定"}：${p.pending_count} 张未报销，¥${formatMoney(total)}`}
+                  >
+                    <div className="mb-1 flex items-baseline justify-between gap-3 text-sm">
+                      <span className={`truncate group-hover:underline ${p.person ? (active ? "font-semibold" : "") : "text-stone-400"}`}>
+                        {p.person || "未指定"}
+                      </span>
+                      <span className="num shrink-0 text-stone-600">
+                        ¥{formatMoney(total)}
+                        <span className="ml-2 inline-block w-12 text-right text-xs text-stone-400">{p.pending_count} 张</span>
+                      </span>
+                    </div>
+                    <div className="h-2 rounded-full bg-stone-100">
+                      {total > 0 && (
+                        <div
+                          className="h-2 rounded-full"
+                          style={{ width: `${Math.max(1, (total / maxPending) * 100)}%`, background: "var(--color-chart)" }}
+                        />
+                      )}
+                    </div>
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
+
       <section className="card">
         <div className="flex items-center justify-between border-b border-stone-100 px-5 py-3">
           <h2 className="font-medium">{month ? `${month} 月发票` : "最近录入"}</h2>
           {month ? (
-            <Link href={`/invoices?${listRange}`} className="text-sm text-stone-500 hover:text-ink">
+            <Link href={`/invoices?${listRange}${pq}`} className="text-sm text-stone-500 hover:text-ink">
               {d.periodSum.count > d.recent.length ? `查看全部 ${d.periodSum.count} 张` : "在列表中查看"} →
             </Link>
           ) : (
-            <Link href="/invoices" className="text-sm text-stone-500 hover:text-ink">全部发票 →</Link>
+            <Link href={person ? `/invoices?${pq.slice(1)}` : "/invoices"} className="text-sm text-stone-500 hover:text-ink">全部发票 →</Link>
           )}
         </div>
         {month && d.recent.length === 0 ? (
@@ -186,7 +265,7 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-sm font-medium">{inv.seller_name || inv.item_name || "（未填写销售方）"}</div>
                     <div className="num mt-0.5 text-xs text-stone-500">
-                      {inv.issue_date} · {inv.category} · No.{inv.invoice_number}
+                      {inv.person && !person ? `${inv.person} · ` : ""}{inv.issue_date} · {inv.category} · No.{inv.invoice_number}
                     </div>
                   </div>
                   <StatusBadge status={inv.status} />

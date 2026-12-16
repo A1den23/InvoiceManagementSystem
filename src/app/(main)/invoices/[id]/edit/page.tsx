@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { InvoiceForm } from "@/components/invoice-form";
-import { categoryOptions, getInvoice } from "@/lib/invoices";
+import { categoryOptions, personOptions, getInvoice } from "@/lib/invoices";
 import { todayCN } from "@/lib/format";
 
 export const metadata: Metadata = { title: "编辑发票" };
@@ -9,9 +9,10 @@ export const metadata: Metadata = { title: "编辑发票" };
 export default async function EditInvoicePage({ params }: PageProps<"/invoices/[id]/edit">) {
   const { id } = await params;
   const n = Number(id);
-  const [data, categories] = await Promise.all([
+  const [data, categories, people] = await Promise.all([
     Number.isInteger(n) ? getInvoice(n) : null,
     categoryOptions(),
+    personOptions(),
   ]);
   if (!data) notFound();
   const { invoice: i, attachments } = data;
@@ -20,6 +21,7 @@ export default async function EditInvoicePage({ params }: PageProps<"/invoices/[
       <h1 className="mb-5 text-2xl font-semibold tracking-tight">编辑发票</h1>
       <InvoiceForm
         categories={categories}
+        people={people}
         existingAttachments={attachments.length}
         initial={{
           id: i.id,
@@ -37,6 +39,7 @@ export default async function EditInvoicePage({ params }: PageProps<"/invoices/[
           total_amount: i.total_amount,
           tax_rate: i.tax_rate,
           category: i.category,
+          person: i.person,
           status: i.status,
           reimbursed_at: i.reimbursed_at ?? todayCN(),
           notes: i.notes,

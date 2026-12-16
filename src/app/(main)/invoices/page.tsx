@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { PAGE_SIZE, categoryOptions, listInvoices, monthCounts, parseFilters } from "@/lib/invoices";
+import { NO_PERSON, PAGE_SIZE, categoryOptions, listInvoices, monthCounts, parseFilters, personOptions } from "@/lib/invoices";
 import { CATEGORIES, INVOICE_TYPES, STATUSES } from "@/lib/constants";
 import { formatMoney, todayCN } from "@/lib/format";
 import { ScrollActiveIntoView } from "@/components/scroll-active-into-view";
@@ -38,11 +38,21 @@ export default async function InvoicesPage({ searchParams }: PageProps<"/invoice
   const activeYear = isRange(yearRange(stripYear));
   const noDate = !filters.from && !filters.to;
 
-  const [{ rows, count, total, tax }, usedCategories, counts] = await Promise.all([
+  const [{ rows, count, total, tax }, usedCategories, counts, people] = await Promise.all([
     listInvoices(filters, page),
     categoryOptions(),
     monthCounts(filters, stripYear),
+    personOptions(),
   ]);
+  const personHref = (person?: string) => {
+    const q = new URLSearchParams();
+    for (const [k, v] of Object.entries(filters)) if (v && k !== "person") q.set(k, v);
+    if (person) q.set("person", person);
+    const s = q.toString();
+    return s ? `/invoices?${s}` : "/invoices";
+  };
+  const personChip = (active: boolean, muted = false) =>
+    `shrink-0 rounded-md px-2.5 py-1 ${active ? "bg-ink text-white" : muted ? "text-stone-400 hover:bg-stone-100" : "text-stone-600 hover:bg-stone-100"}`;
   const categories = Array.from(new Set([...CATEGORIES, ...usedCategories]));
   const pages = Math.max(1, Math.ceil(count / PAGE_SIZE));
 
@@ -107,7 +117,32 @@ export default async function InvoicesPage({ searchParams }: PageProps<"/invoice
         </div>
       </nav>
 
+      {people.length > 0 && (
+        <nav id="list-person-picker" aria-label="按报销人筛选" className="-mx-4 overflow-x-auto px-4 sm:mx-0 sm:px-0">
+          <ScrollActiveIntoView selector="#list-person-picker" dep={filters.person} />
+          <div className="flex w-max items-center gap-1 rounded-lg border border-stone-200 bg-white p-1 text-sm">
+            <span className="px-2 text-xs text-stone-400">报销人</span>
+            <Link href={personHref()} aria-current={!filters.person ? "page" : undefined} className={personChip(!filters.person)}>
+              全部
+            </Link>
+            {people.map((p) => (
+              <Link key={p} href={personHref(p)} aria-current={filters.person === p ? "page" : undefined} className={personChip(filters.person === p)}>
+                {p}
+              </Link>
+            ))}
+            <Link
+              href={personHref(NO_PERSON)}
+              aria-current={filters.person === NO_PERSON ? "page" : undefined}
+              className={personChip(filters.person === NO_PERSON, true)}
+            >
+              未指定
+            </Link>
+          </div>
+        </nav>
+      )}
+
       <form className="card grid grid-cols-2 gap-3 p-4 sm:grid-cols-3 lg:grid-cols-6" action="/invoices">
+        {filters.person && <input type="hidden" name="person" value={filters.person} />}
         <div className="col-span-2 sm:col-span-3 lg:col-span-2">
           <label className="label" htmlFor="q">关键词</label>
           <input id="q" name="q" defaultValue={filters.q} placeholder="号码 / 销售方 / 项目 / 备注" className="input" />
@@ -155,7 +190,7 @@ export default async function InvoicesPage({ searchParams }: PageProps<"/invoice
         </div>
       </form>
 
-      <InvoiceTable rows={rows} categories={categories} />
+      <InvoiceTable rows={rows} categories={categories} people={people} />
 
       {pages > 1 && (
         <nav className="flex items-center justify-center gap-2 text-sm">

@@ -23,17 +23,20 @@ export function MonthlyChart({
   year,
   selected,
   defaultYear,
+  person,
 }: {
   data: Point[];
   year: number;
   selected?: number;
   defaultYear: number;
+  person?: string;
 }) {
   // 点击柱子按月查看；再次点击已选中的月份回到全年
   const hrefFor = (month: number) => {
     const q = new URLSearchParams();
     if (year !== defaultYear) q.set("year", String(year));
     if (month !== selected) q.set("month", String(month));
+    if (person) q.set("person", person);
     const qs = q.toString();
     return qs ? `/?${qs}` : "/";
   };
