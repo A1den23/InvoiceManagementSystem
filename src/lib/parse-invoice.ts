@@ -48,8 +48,12 @@ export function guessCategory(text: string): string | undefined {
 }
 
 export function parseInvoiceText(raw: string): ParsedInvoice {
-  // 去掉所有空白：PDF 抽出的中文常被拆成 “发 票 号 码”
-  const t = raw.replace(/[\s　]+/g, "");
+  // 逐行去掉空白（PDF 抽出的中文常被拆成 “发 票 号 码”），保留换行作为行边界
+  const lines = raw
+    .split(/\r?\n/)
+    .map((l) => l.replace(/[\s\u3000]+/g, ""))
+    .filter(Boolean);
+  const t = lines.join("\n");
   const r: ParsedInvoice = {};
 
   // 发票类型
@@ -75,19 +79,31 @@ export function parseInvoiceText(raw: string): ParsedInvoice {
   if (date) r.issue_date = `${date[1]}-${pad(date[2])}-${pad(date[3])}`;
 
   // 名称：先出现的是购买方，后出现的是销售方；税号按位置归属到它前面最近的名称
-  const stop = "(?=名称|统一社会信用代码|纳税人识别号|地址|开户行|电话|项目名称|货物或应税|规格型号|密码区|销售方|购买方|$)";
-  const nameMatches = [...t.matchAll(new RegExp(`名称[:：]([^:：]{2,60}?)${stop}`, "g"))]
+  const stop = "(?=名称|统一社会信用代码|纳税人识别号|地址|开户行|电话|项目名称|货物或应税|规格型号|密码区|销售方|购买方|\\n|$)";
+  const nameMatches = [...t.matchAll(new RegExp(`名称[:：]([^:：\\n]{2,60}?)${stop}`, "g"))]
     .map((m) => ({
       index: m.index ?? 0,
       // 旧版发票竖排的“购买方/销售方”字样会混进名称末尾
       name: m[1].replace(/[购买销售方]{1,2}$/, ""),
     }))
     .filter((n) => n.name.length >= 2 && !/^(项目|货物|规格)/.test(n.name));
-  const taxMatches = [...t.matchAll(/(?:统一社会信用代码\/纳税人识别号|纳税人识别号)[:：]?([0-9A-Z]{15,20})/g)];
+  let taxMatches = [...t.matchAll(/(?:统一社会信用代码\/纳税人识别号|纳税人识别号)[:：]?([0-9A-Z]{15,20})/g)];
+  if (taxMatches.length < 2) {
+    // 税号可能折行、与标签不在同一行：按统一社会信用代码格式（18 位）在全文中查找
+    const uscc = [...t.matchAll(/(?<![0-9A-Z])([0-9A-HJ-NP-RTUWXY]{2}\d{6}[0-9A-HJ-NP-RTUWXY]{10})(?![0-9A-Z])/g)];
+    if (uscc.length > taxMatches.length) taxMatches = uscc;
+  }
   const parties = nameMatches.slice(0, 2).map((n, i, arr) => {
-    const end = arr[i + 1]?.index ?? Infinity;
-    const tax = taxMatches.find((m) => (m.index ?? 0) > n.index && (m.index ?? 0) < end);
-    return { name: n.name, taxId: tax?.[1] };
+    let taxId: string | undefined;
+    if (taxMatches.length >= 2) {
+      // 两方税号都在：按出现顺序对应（数电发票购买方在左、销售方在右，同一行内左先右后）
+      taxId = taxMatches[i]?.[1];
+    } else {
+      // 只有一个税号（通常购买方为个人）：归属到它前面最近的名称
+      const end = arr[i + 1]?.index ?? Infinity;
+      taxId = taxMatches.find((m) => (m.index ?? 0) > n.index && (m.index ?? 0) < end)?.[1];
+    }
+    return { name: n.name, taxId };
   });
   if (parties[0]) {
     r.buyer_name = parties[0].name;
@@ -125,8 +141,17 @@ export function parseInvoiceText(raw: string): ParsedInvoice {
   else if (/免税|不征税/.test(t)) r.tax_rate = "免税";
 
   // 项目名称：形如 *餐饮服务*餐饮服务
-  const item = t.match(/\*([^*\d¥￥]{1,20})\*([^*¥￥]{1,30}?)(?=\d|[¥￥]|$|\*)/);
-  if (item) r.item_name = `*${item[1]}*${item[2]}`;
+  const itemLine = lines.findIndex((l) => /\*[^*\d¥￥]{1,20}\*/.test(l));
+  const item = itemLine >= 0 ? lines[itemLine].match(/\*([^*\d¥￥]{1,20})\*([^*¥￥]{1,30}?)(?=\d|[¥￥]|$|\*)/) : null;
+  if (item) {
+    let name = `*${item[1]}*${item[2]}`;
+    // 项目名称过长会折到下一行（如 “技术服务” + “费”）
+    const next = lines[itemLine + 1];
+    if (next && /^[\u4e00-\u9fa5A-Za-z（）()]{1,15}$/.test(next) && !/合计|价税|备注|小计|规格|单位/.test(next)) {
+      name += next;
+    }
+    r.item_name = name;
+  }
 
   r.category = guessCategory(r.item_name ?? "") ?? guessCategory(r.invoice_type ?? "") ?? guessCategory(r.seller_name ?? "");
 
@@ -136,9 +161,38 @@ export function parseInvoiceText(raw: string): ParsedInvoice {
   return r;
 }
 
+type PositionedText = { str: string; x: number; y: number; h: number };
+
+/** 按坐标把文字片段重组为行：数电发票的标签和值分属两层，按原始顺序提取会错位 */
+export function itemsToLines(items: PositionedText[]): string {
+  const sorted = items
+    .filter((it) => it.str.trim())
+    .sort((a, b) => b.y - a.y || a.x - b.x);
+  const lines: { y: number; h: number; items: PositionedText[] }[] = [];
+  for (const it of sorted) {
+    const line = lines.at(-1);
+    const tol = Math.max(0.5, 0.25 * Math.min(it.h || 1, line?.h || 1));
+    if (line && Math.abs(line.y - it.y) <= tol) line.items.push(it);
+    else lines.push({ y: it.y, h: it.h, items: [it] });
+  }
+  return lines
+    .map((l) => l.items.sort((a, b) => a.x - b.x).map((it) => it.str).join(" "))
+    .join("\n");
+}
+
 export async function extractPdfText(data: Uint8Array): Promise<string> {
-  const { extractText, getDocumentProxy } = await import("unpdf");
+  const { getDocumentProxy } = await import("unpdf");
   const pdf = await getDocumentProxy(data);
-  const { text } = await extractText(pdf, { mergePages: true });
-  return text;
+  const pages: string[] = [];
+  for (let i = 1; i <= Math.min(pdf.numPages, 3); i++) {
+    const page = await pdf.getPage(i);
+    const content = await page.getTextContent();
+    const items: PositionedText[] = [];
+    for (const it of content.items) {
+      if (!("str" in it)) continue;
+      items.push({ str: it.str, x: it.transform[4], y: it.transform[5], h: it.height || Math.abs(it.transform[3]) });
+    }
+    pages.push(itemsToLines(items));
+  }
+  return pages.join("\n");
 }
