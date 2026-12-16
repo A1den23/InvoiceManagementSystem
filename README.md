@@ -29,7 +29,7 @@
 
 5. 重新部署（Deployments → Redeploy）。首次访问时会自动建表，无需手动迁移。
 
-> 建议在 Vercel 项目设置中把 Function Region 设为与数据库相同的区域（如香港 `hkg1` / 新加坡 `sin1`），访问更快。
+> `vercel.json` 已将函数区域固定为新加坡 `sin1`。创建 Neon 数据库时请选择同一区域（AWS ap-southeast-1 / Singapore），访问更快。
 
 ## 本地开发
 
