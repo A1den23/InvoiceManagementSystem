@@ -19,8 +19,9 @@ export default async function EditInvoicePage({ params }: PageProps<"/invoices/[
   ]);
   if (!data) notFound();
   const { invoice: i, attachments } = data;
-  // 有可识别的发票 PDF 时金额以 PDF 为准并锁定
-  const locked = await amountsFromPdfs(await storedPdfs(await db(), i.id));
+  // 有可识别的发票 PDF 时，通过核对的金额以 PDF 为准并锁定
+  const fromPdf = await amountsFromPdfs(await storedPdfs(await db(), i.id));
+  const locked = fromPdf && Object.keys(fromPdf.locked).length ? fromPdf.locked : undefined;
   // 已保存的值与 PDF 不一致（如以前手动改过）时提示，并按 PDF 更正
   const previous: LockedAmounts = {};
   for (const k of AMOUNT_KEYS) {
@@ -36,8 +37,9 @@ export default async function EditInvoicePage({ params }: PageProps<"/invoices/[
         categories={categories}
         people={people}
         existingAttachments={attachments.length}
-        locked={locked ?? undefined}
+        locked={locked}
         previousAmounts={previous}
+        unverifiedAmounts={fromPdf?.unverified}
         initial={{
           id: i.id,
           invoice_type: i.invoice_type,

@@ -152,12 +152,12 @@ export async function saveInvoice(_prev: FormState, fd: FormData): Promise<FormS
   const sql = await db();
 
   // 金额以发票 PDF 为准：已有的 PDF 附件优先，其次本次上传的 PDF。
-  // 能识别出金额就覆盖表单提交的值，确保导入后无法手动修改。
-  const locked = await amountsFromPdfs([
+  // 通过交叉核对的金额覆盖表单提交的值，确保导入后无法手动修改。
+  const fromPdf = await amountsFromPdfs([
     ...(id ? await storedPdfs(sql, id) : []),
     ...(fileResult.files ?? []).filter((f) => f.mime_type === "application/pdf").map((f) => f.data),
   ]);
-  if (locked) Object.assign(data, locked);
+  if (fromPdf) Object.assign(data, fromPdf.locked);
   let savedId: number;
   try {
     savedId = await sql.begin(async (tx) => {

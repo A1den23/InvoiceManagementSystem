@@ -1,6 +1,8 @@
 // 从发票 PDF 提取的文本中尽力识别关键字段（数电发票 / 增值税电子发票）。
 // 识别不到的字段留空，由用户在表单里补全。
 
+import type { AmountKey } from "./constants";
+
 export type ParsedInvoice = {
   invoice_type?: string;
   invoice_code?: string;
@@ -16,6 +18,8 @@ export type ParsedInvoice = {
   total_amount?: string;
   tax_rate?: string;
   category?: string;
+  /** 通过交叉核对、可以放心锁定的金额字段（见 verifyAmounts） */
+  verified?: AmountKey[];
 };
 
 const NUM = String.raw`-?\d[\d,]*(?:\.\d{1,2})?`;
@@ -174,12 +178,76 @@ export function parseInvoiceText(raw: string): ParsedInvoice {
     }
   }
 
+  const verified = verifyAmounts(r, t, raw, !!sum);
+  if (verified.length) r.verified = verified;
+
   r.category = guessCategory(r.item_name ?? "") ?? guessCategory(r.invoice_type ?? "") ?? guessCategory(r.seller_name ?? "");
 
   for (const k of Object.keys(r) as (keyof ParsedInvoice)[]) {
     if (r[k] === undefined || r[k] === "") delete r[k];
   }
   return r;
+}
+
+const UPPER_DIGITS: Record<string, number> = { 零: 0, 壹: 1, 贰: 2, 叁: 3, 肆: 4, 伍: 5, 陆: 6, 柒: 7, 捌: 8, 玖: 9 };
+const UPPER_CHARS = "零壹贰叁肆伍陆柒捌玖拾佰仟万亿圆元角分整正负";
+
+/** 大写金额（如 “壹拾捌圆玖角贰分”“贰佰圆整”）转为分；无法解析时返回 null */
+export function upperAmountToCents(text: string): number | null {
+  let s = text.replace(/[整正]$/, "");
+  const negative = s.startsWith("负");
+  if (negative) s = s.slice(1);
+  const m = s.match(/^([^圆元]*)[圆元](.*)$/);
+  const intPart = m ? m[1] : "";
+  const frac = m ? m[2] : s;
+  if (!m && !/[角分]/.test(s)) return null;
+  if (!/^[零壹贰叁肆伍陆柒捌玖角分]*$/.test(frac)) return null;
+
+  let total = 0, section = 0, digit = 0;
+  for (const ch of intPart) {
+    if (ch in UPPER_DIGITS) digit = UPPER_DIGITS[ch];
+    else if (ch === "拾") { section += (digit || 1) * 10; digit = 0; }
+    else if (ch === "佰") { section += digit * 100; digit = 0; }
+    else if (ch === "仟") { section += digit * 1000; digit = 0; }
+    else if (ch === "万") { total += (section + digit) * 10000; section = digit = 0; }
+    else if (ch === "亿") { total = (total + section + digit) * 1e8; section = digit = 0; }
+    else return null;
+  }
+  const yuan = total + section + digit;
+  const jiao = frac.match(/([零壹贰叁肆伍陆柒捌玖])角/);
+  const fen = frac.match(/([零壹贰叁肆伍陆柒捌玖])分/);
+  const cents = yuan * 100 + (jiao ? UPPER_DIGITS[jiao[1]] * 10 : 0) + (fen ? UPPER_DIGITS[fen[1]] : 0);
+  return negative ? -cents : cents;
+}
+
+const toCents = (s?: string) => (s === undefined ? NaN : Math.round(Number(s) * 100));
+
+/**
+ * 交叉核对识别出的金额，只返回确定无误的字段：
+ * - 价税合计：与大写金额一致
+ * - 金额、税额：直接读自 “合计” 行（非推算），且金额 + 税额 = 已核对的价税合计
+ * - 税率：发票上只出现一种税率，且与金额、税额吻合（免税时税额为 0）
+ */
+function verifyAmounts(r: ParsedInvoice, t: string, raw: string, fromSumRow: boolean): AmountKey[] {
+  const out: AmountKey[] = [];
+  const upper = t.match(new RegExp(`[（(]大写[）)][:：]?[^${UPPER_CHARS}\n]{0,3}([${UPPER_CHARS}]+)`));
+  const upperCents = upper ? upperAmountToCents(upper[1]) : null;
+  if (r.total_amount === undefined || upperCents === null || upperCents !== toCents(r.total_amount)) return out;
+  out.push("total_amount");
+
+  if (!fromSumRow || r.amount === undefined || r.tax_amount === undefined) return out;
+  if (toCents(r.amount) + toCents(r.tax_amount) !== toCents(r.total_amount)) return out;
+  out.push("amount", "tax_amount");
+
+  const rates = new Set([...raw.matchAll(/(?<![\d.])(\d{1,2}(?:\.\d)?)\s*%/g)].map((m) => Number(m[1])));
+  if (rates.size === 1 && r.tax_rate === `${[...rates][0]}%`) {
+    // 多行明细各自计税、四舍五入，允许少量误差
+    const expected = (Number(r.amount) * [...rates][0]) / 100;
+    if (Math.abs(expected - Number(r.tax_amount)) <= 0.1) out.push("tax_rate");
+  } else if (rates.size === 0 && r.tax_rate === "免税" && toCents(r.tax_amount) === 0) {
+    out.push("tax_rate");
+  }
+  return out;
 }
 
 type PositionedText = { str: string; x: number; y: number; h: number };

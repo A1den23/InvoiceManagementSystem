@@ -57,6 +57,7 @@ export function InvoiceForm({
   existingAttachments = 0,
   locked,
   previousAmounts = {},
+  unverifiedAmounts,
 }: {
   initial: InvoiceFormValues;
   categories: string[];
@@ -66,6 +67,8 @@ export function InvoiceForm({
   locked?: LockedAmounts;
   /** 与 PDF 不一致、将被更正的原保存值 */
   previousAmounts?: LockedAmounts;
+  /** 已保存的 PDF 中识别出但未通过核对的金额字段 */
+  unverifiedAmounts?: AmountKey[];
 }) {
   const [state, action, saving] = useActionState(saveInvoice, undefined);
   const [v, setV] = useState(initial);
@@ -75,8 +78,11 @@ export function InvoiceForm({
   const fileRef = useRef<HTMLInputElement>(null);
   // 本次上传的 PDF 中识别出的金额（已有 PDF 附件时以已有的为准，与服务端一致）
   const [uploadLock, setUploadLock] = useState<LockedAmounts | null>(null);
+  const [uploadUnverified, setUploadUnverified] = useState<AmountKey[] | null>(null);
   const lock = locked ?? uploadLock;
   const isLocked = (k: AmountKey) => lock?.[k] !== undefined;
+  // 识别出但未通过核对的金额：可以修改，提示对照 PDF 确认
+  const unverified = (locked ? unverifiedAmounts : uploadUnverified ?? unverifiedAmounts) ?? [];
 
   const set = (k: Key) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
     if (isAmountKey(k) && isLocked(k)) return;
@@ -112,10 +118,12 @@ export function InvoiceForm({
       if (fileRef.current) fileRef.current.value = "";
       setFiles([]);
       setUploadLock(null);
+      setUploadUnverified(null);
       return;
     }
     setFiles(picked);
     setUploadLock(null);
+    setUploadUnverified(null);
     const pdf = picked.find((f) => f.type === "application/pdf");
     if (!pdf) {
       setParse({ status: "idle" });
@@ -128,20 +136,20 @@ export function InvoiceForm({
       const res = await fetch("/api/parse", { method: "POST", body: fd });
       const json = (await res.json()) as { fields?: ParsedInvoice; duplicateId?: number | null; message?: string; error?: string };
       if (!res.ok) throw new Error(json.error ?? "识别失败");
-      const fields = json.fields ?? {};
-      const keys = Object.keys(fields) as (keyof ParsedInvoice)[];
+      const { verified = [], ...fields } = json.fields ?? {};
+      const keys = Object.keys(fields) as Key[];
       // 只覆盖空白字段（新建时全部覆盖），避免冲掉手动输入
       const isNew = !initial.id;
-      // 识别出价税合计且没有已锁定的 PDF 时，金额以这份 PDF 为准并锁定（保存时服务端同样以 PDF 为准）
-      const newLock: LockedAmounts | null =
-        !locked && fields.total_amount
-          ? Object.fromEntries(AMOUNT_KEYS.filter((k) => fields[k]).map((k) => [k, fields[k]!]))
-          : null;
+      // 没有已锁定的 PDF 时，这份 PDF 中通过核对的金额锁定（保存时服务端同样以 PDF 为准）
+      const lockKeys = locked || !fields.total_amount ? [] : AMOUNT_KEYS.filter((k) => fields[k] && verified.includes(k));
+      const newLock: LockedAmounts | null = lockKeys.length
+        ? Object.fromEntries(lockKeys.map((k) => [k, fields[k]!]))
+        : null;
       const applied: string[] = [];
       setV((p) => {
         const next = { ...p };
         for (const k of keys) {
-          const val = fields[k];
+          const val = fields[k as keyof typeof fields];
           if (!val) continue;
           if (isAmountKey(k)) {
             if (locked) continue; // 已有 PDF 锁定的金额不被覆盖
@@ -160,6 +168,9 @@ export function InvoiceForm({
       });
       setHighlight(new Set(applied));
       setUploadLock(newLock);
+      if (!locked && fields.total_amount) {
+        setUploadUnverified(AMOUNT_KEYS.filter((k) => fields[k] && !lockKeys.includes(k)));
+      }
       setParse({
         status: "done",
         filled: keys.length,
@@ -182,7 +193,7 @@ export function InvoiceForm({
   const amountProps = (k: AmountKey) =>
     isLocked(k)
       ? { readOnly: true, title: "金额以发票 PDF 为准，不能修改", className: " bg-stone-100 text-stone-700 cursor-not-allowed focus:ring-0" }
-      : { className: hl(k) };
+      : { className: unverified.includes(k) ? " border-amber-400 bg-amber-50" : hl(k) };
   const corrected = (Object.keys(previousAmounts) as AmountKey[]).filter((k) => previousAmounts[k] !== undefined);
   const allCategories = Array.from(new Set([...CATEGORIES, ...categories]));
 
@@ -279,44 +290,54 @@ export function InvoiceForm({
       {/* 金额 */}
       <section className="card grid grid-cols-2 gap-4 p-5 lg:grid-cols-4">
         <h2 className="col-span-2 font-medium lg:col-span-4">金额</h2>
-        {lock && (
-          <div className="col-span-2 -mt-1 flex gap-2 rounded-md bg-stone-100 px-3 py-2.5 text-sm text-stone-700 lg:col-span-4" role="note">
-            <LockIcon className="mt-0.5 size-4 shrink-0 text-stone-500" />
-            <div>
-              {locked ? (
-                <p>金额已按发票 PDF 识别并锁定，不能手动修改。如确需修改，请先在详情页删除 PDF 附件。</p>
-              ) : (
-                <p>金额已从上传的 PDF 识别并锁定，保存后也不能修改。</p>
-              )}
-              {corrected.length > 0 && (
-                <p className="mt-1 text-amber-800">
-                  原保存的
-                  {corrected.map((k, idx) => (
-                    <span key={k}>
-                      {idx > 0 && "、"}
-                      {AMOUNT_LABELS[k]}
-                      <span className="num">（{k === "tax_rate" ? previousAmounts[k] || "空" : `¥${previousAmounts[k]}`}）</span>
-                    </span>
-                  ))}
-                  与发票 PDF 不一致，已按 PDF 更正，保存后生效。
-                </p>
-              )}
-            </div>
+        {(lock || unverified.length > 0) && (
+          <div className="col-span-2 -mt-1 space-y-1 rounded-md bg-stone-100 px-3 py-2.5 text-sm text-stone-700 lg:col-span-4" role="note">
+            {lock && (
+              <p className="flex gap-2">
+                <LockIcon className="mt-0.5 size-4 shrink-0 text-stone-500" />
+                <span>
+                  {locked
+                    ? "带锁的金额已与发票 PDF 核对无误并锁定，不能手动修改。如确需修改，请先在详情页删除 PDF 附件。"
+                    : "带锁的金额已从 PDF 识别并核对无误，已锁定，保存后也不能修改。"}
+                </span>
+              </p>
+            )}
+            {unverified.length > 0 && (
+              <p className="flex gap-2 text-amber-800">
+                <span aria-hidden className="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-amber-500 text-[11px] font-bold text-white">!</span>
+                <span>
+                  {unverified.map((k) => AMOUNT_LABELS[k]).join("、")}未能通过自动核对，可以修改，请对照 PDF 确认后再保存。
+                </span>
+              </p>
+            )}
+            {corrected.length > 0 && (
+              <p className="pl-6 text-amber-800">
+                原保存的
+                {corrected.map((k, idx) => (
+                  <span key={k}>
+                    {idx > 0 && "、"}
+                    {AMOUNT_LABELS[k]}
+                    <span className="num">（{k === "tax_rate" ? previousAmounts[k] || "空" : `¥${previousAmounts[k]}`}）</span>
+                  </span>
+                ))}
+                与发票 PDF 不一致，已按 PDF 更正，保存后生效。
+              </p>
+            )}
           </div>
         )}
-        <Field label="金额（不含税）" locked={isLocked("amount")}>
+        <Field label="金额（不含税）" locked={isLocked("amount")} check={unverified.includes("amount")}>
           <input name="amount" value={v.amount} onChange={set("amount")} onBlur={() => recalc("amount")} inputMode="decimal" placeholder="0.00" {...amountProps("amount")} className={"input num" + amountProps("amount").className} />
         </Field>
-        <Field label="税率" locked={isLocked("tax_rate")}>
+        <Field label="税率" locked={isLocked("tax_rate")} check={unverified.includes("tax_rate")}>
           <input name="tax_rate" value={v.tax_rate} onChange={set("tax_rate")} list={isLocked("tax_rate") ? undefined : "rate-list"} placeholder="如 6%" {...amountProps("tax_rate")} className={"input num" + amountProps("tax_rate").className} />
           <datalist id="rate-list">
             {["13%", "9%", "6%", "3%", "1%", "0%", "免税", "不征税"].map((r) => <option key={r} value={r} />)}
           </datalist>
         </Field>
-        <Field label="税额" locked={isLocked("tax_amount")}>
+        <Field label="税额" locked={isLocked("tax_amount")} check={unverified.includes("tax_amount")}>
           <input name="tax_amount" value={v.tax_amount} onChange={set("tax_amount")} onBlur={() => recalc("tax_amount")} inputMode="decimal" placeholder="0.00" {...amountProps("tax_amount")} className={"input num" + amountProps("tax_amount").className} />
         </Field>
-        <Field label="价税合计" locked={isLocked("total_amount")}>
+        <Field label="价税合计" locked={isLocked("total_amount")} check={unverified.includes("total_amount")}>
           <input name="total_amount" value={v.total_amount} onChange={set("total_amount")} onBlur={() => recalc("total_amount")} inputMode="decimal" placeholder="0.00" {...amountProps("total_amount")} className={"input num font-semibold" + amountProps("total_amount").className} />
         </Field>
       </section>
@@ -411,11 +432,14 @@ function Field({
   label,
   className = "",
   locked = false,
+  check = false,
   children,
 }: {
   label: string;
   className?: string;
   locked?: boolean;
+  /** 未通过自动核对，需对照 PDF 确认 */
+  check?: boolean;
   children: React.ReactNode;
 }) {
   return (
@@ -423,6 +447,12 @@ function Field({
       <span className="label">
         {label}
         {locked && <LockIcon className="ml-1 inline size-3 align-[-1px] text-stone-400" aria-label="已锁定" />}
+        {check && (
+          <span className="ml-1 font-normal text-amber-700">
+            <span className="sm:hidden">待核对</span>
+            <span className="hidden sm:inline">请对照 PDF 核对</span>
+          </span>
+        )}
       </span>
       {children}
     </label>
