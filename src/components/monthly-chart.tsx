@@ -51,12 +51,13 @@ export function MonthlyChart({
     <div>
       <div className="relative flex h-56 pl-10" onMouseLeave={() => setHover(null)}>
         {/* 网格与 Y 轴刻度 */}
-        <div className="pointer-events-none absolute inset-y-0 left-0 right-0 pb-6">
+        {/* 绘图区：上留 8px 给最高刻度文字，下留 24px 给月份文字；必须与柱子区域的 pt-2 / pb-6 一致 */}
+        <div className="pointer-events-none absolute left-0 right-0 top-2 bottom-6">
           {ticks.map((t) => (
             <div
               key={t}
-              className="absolute left-0 right-0 flex items-center"
-              style={{ bottom: `calc(${(t / max) * 100}% )` }}
+              className="absolute left-0 right-0 flex translate-y-1/2 items-center"
+              style={{ bottom: `${(t / max) * 100}%` }}
             >
               <span className="num w-9 pr-2 text-right text-[11px] leading-none text-stone-400">{shortMoney(t)}</span>
               <span className={`h-px flex-1 ${t === 0 ? "bg-stone-300" : "bg-stone-100"}`} />
@@ -77,7 +78,7 @@ export function MonthlyChart({
               aria-current={selected === d.month ? "true" : undefined}
               aria-label={`${d.month}月：${d.count} 张，¥${formatMoney(d.total)}${selected === d.month ? "（已选中，点击回到全年）" : "，点击查看该月"}`}
             >
-              <div className="relative flex flex-1 items-end justify-center pb-6">
+              <div className="relative flex flex-1 items-end justify-center pb-6 pt-2">
                 <div
                   className="w-full max-w-9 rounded-t-[4px] transition-opacity"
                   style={{
@@ -88,11 +89,12 @@ export function MonthlyChart({
                   }}
                 />
                 <span
-                  className={`num absolute bottom-0 text-[11px] ${
+                  className={`num absolute bottom-0 whitespace-nowrap text-[11px] leading-4 ${
                     selected === d.month ? "font-semibold text-ink" : "text-stone-500"
                   }`}
                 >
-                  {d.month}月
+                  {d.month}
+                  <span className="hidden sm:inline">月</span>
                 </span>
               </div>
             </Link>
