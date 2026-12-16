@@ -3,7 +3,16 @@
 import Link from "next/link";
 import { startTransition, useActionState, useRef, useState } from "react";
 import { saveInvoice } from "@/app/actions";
-import { ACCEPTED_MIME, CATEGORIES, INVOICE_TYPES, MAX_FILE_BYTES, STATUSES } from "@/lib/constants";
+import {
+  ACCEPTED_MIME,
+  AMOUNT_KEYS,
+  CATEGORIES,
+  INVOICE_TYPES,
+  MAX_FILE_BYTES,
+  STATUSES,
+  type AmountKey,
+  type LockedAmounts,
+} from "@/lib/constants";
 import { formatBytes } from "@/lib/format";
 import type { ParsedInvoice } from "@/lib/parse-invoice";
 
@@ -33,17 +42,30 @@ type Key = keyof Omit<InvoiceFormValues, "id">;
 
 const toNum = (s: string) => Number(s.replace(/[,，¥￥\s]/g, ""));
 const isNum = (s: string) => s.trim() !== "" && Number.isFinite(toNum(s));
+const isAmountKey = (k: string): k is AmountKey => (AMOUNT_KEYS as readonly string[]).includes(k);
+const AMOUNT_LABELS: Record<AmountKey, string> = {
+  amount: "金额",
+  tax_amount: "税额",
+  total_amount: "价税合计",
+  tax_rate: "税率",
+};
 
 export function InvoiceForm({
   initial,
   categories,
   people = [],
   existingAttachments = 0,
+  locked,
+  previousAmounts = {},
 }: {
   initial: InvoiceFormValues;
   categories: string[];
   people?: string[];
   existingAttachments?: number;
+  /** 已保存的 PDF 附件中识别出的金额：锁定，不可修改 */
+  locked?: LockedAmounts;
+  /** 与 PDF 不一致、将被更正的原保存值 */
+  previousAmounts?: LockedAmounts;
 }) {
   const [state, action, saving] = useActionState(saveInvoice, undefined);
   const [v, setV] = useState(initial);
@@ -51,8 +73,13 @@ export function InvoiceForm({
   const [parse, setParse] = useState<{ status: "idle" | "loading" | "done" | "error"; message?: string; duplicateId?: number | null; filled?: number }>({ status: "idle" });
   const [highlight, setHighlight] = useState<Set<string>>(new Set());
   const fileRef = useRef<HTMLInputElement>(null);
+  // 本次上传的 PDF 中识别出的金额（已有 PDF 附件时以已有的为准，与服务端一致）
+  const [uploadLock, setUploadLock] = useState<LockedAmounts | null>(null);
+  const lock = locked ?? uploadLock;
+  const isLocked = (k: AmountKey) => lock?.[k] !== undefined;
 
   const set = (k: Key) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
+    if (isAmountKey(k) && isLocked(k)) return;
     const value = e.target.value;
     setV((prev) => ({ ...prev, [k]: value }));
     setHighlight((h) => {
@@ -65,11 +92,12 @@ export function InvoiceForm({
 
   // 金额联动：填写金额与税额后自动计算价税合计；填写合计与税额后反推金额
   function recalc(changed: "amount" | "tax_amount" | "total_amount") {
+    if (isLocked(changed)) return;
     setV((p) => {
-      if (changed !== "total_amount" && isNum(p.amount) && isNum(p.tax_amount)) {
+      if (changed !== "total_amount" && !isLocked("total_amount") && isNum(p.amount) && isNum(p.tax_amount)) {
         return { ...p, total_amount: (toNum(p.amount) + toNum(p.tax_amount)).toFixed(2) };
       }
-      if (changed === "total_amount" && isNum(p.total_amount) && isNum(p.tax_amount) && !isNum(p.amount)) {
+      if (changed === "total_amount" && !isLocked("amount") && isNum(p.total_amount) && isNum(p.tax_amount) && !isNum(p.amount)) {
         return { ...p, amount: (toNum(p.total_amount) - toNum(p.tax_amount)).toFixed(2) };
       }
       return p;
@@ -83,9 +111,11 @@ export function InvoiceForm({
       setParse({ status: "error", message: `「${bad.name}」${bad.size > MAX_FILE_BYTES ? "超过 4MB" : "格式不支持（仅 PDF / PNG / JPG / WebP）"}` });
       if (fileRef.current) fileRef.current.value = "";
       setFiles([]);
+      setUploadLock(null);
       return;
     }
     setFiles(picked);
+    setUploadLock(null);
     const pdf = picked.find((f) => f.type === "application/pdf");
     if (!pdf) {
       setParse({ status: "idle" });
@@ -102,12 +132,25 @@ export function InvoiceForm({
       const keys = Object.keys(fields) as (keyof ParsedInvoice)[];
       // 只覆盖空白字段（新建时全部覆盖），避免冲掉手动输入
       const isNew = !initial.id;
+      // 识别出价税合计且没有已锁定的 PDF 时，金额以这份 PDF 为准并锁定（保存时服务端同样以 PDF 为准）
+      const newLock: LockedAmounts | null =
+        !locked && fields.total_amount
+          ? Object.fromEntries(AMOUNT_KEYS.filter((k) => fields[k]).map((k) => [k, fields[k]!]))
+          : null;
       const applied: string[] = [];
       setV((p) => {
         const next = { ...p };
         for (const k of keys) {
           const val = fields[k];
           if (!val) continue;
+          if (isAmountKey(k)) {
+            if (locked) continue; // 已有 PDF 锁定的金额不被覆盖
+            if (newLock?.[k] !== undefined) {
+              next[k] = val;
+              applied.push(k);
+              continue;
+            }
+          }
           if (isNew || !p[k as Key] || p[k as Key] === initial[k as Key]) {
             next[k as Key] = val;
             applied.push(k);
@@ -116,6 +159,7 @@ export function InvoiceForm({
         return next;
       });
       setHighlight(new Set(applied));
+      setUploadLock(newLock);
       setParse({
         status: "done",
         filled: keys.length,
@@ -134,6 +178,12 @@ export function InvoiceForm({
   }
 
   const hl = (k: string) => (highlight.has(k) ? " bg-amber-50 border-amber-300" : "");
+  // 锁定的金额字段：只读并以灰底显示（覆盖高亮）
+  const amountProps = (k: AmountKey) =>
+    isLocked(k)
+      ? { readOnly: true, title: "金额以发票 PDF 为准，不能修改", className: " bg-stone-100 text-stone-700 cursor-not-allowed focus:ring-0" }
+      : { className: hl(k) };
+  const corrected = (Object.keys(previousAmounts) as AmountKey[]).filter((k) => previousAmounts[k] !== undefined);
   const allCategories = Array.from(new Set([...CATEGORIES, ...categories]));
 
   return (
@@ -229,20 +279,45 @@ export function InvoiceForm({
       {/* 金额 */}
       <section className="card grid grid-cols-2 gap-4 p-5 lg:grid-cols-4">
         <h2 className="col-span-2 font-medium lg:col-span-4">金额</h2>
-        <Field label="金额（不含税）">
-          <input name="amount" value={v.amount} onChange={set("amount")} onBlur={() => recalc("amount")} inputMode="decimal" placeholder="0.00" className={"input num" + hl("amount")} />
+        {lock && (
+          <div className="col-span-2 -mt-1 flex gap-2 rounded-md bg-stone-100 px-3 py-2.5 text-sm text-stone-700 lg:col-span-4" role="note">
+            <LockIcon className="mt-0.5 size-4 shrink-0 text-stone-500" />
+            <div>
+              {locked ? (
+                <p>金额已按发票 PDF 识别并锁定，不能手动修改。如确需修改，请先在详情页删除 PDF 附件。</p>
+              ) : (
+                <p>金额已从上传的 PDF 识别并锁定，保存后也不能修改。</p>
+              )}
+              {corrected.length > 0 && (
+                <p className="mt-1 text-amber-800">
+                  原保存的
+                  {corrected.map((k, idx) => (
+                    <span key={k}>
+                      {idx > 0 && "、"}
+                      {AMOUNT_LABELS[k]}
+                      <span className="num">（{k === "tax_rate" ? previousAmounts[k] || "空" : `¥${previousAmounts[k]}`}）</span>
+                    </span>
+                  ))}
+                  与发票 PDF 不一致，已按 PDF 更正，保存后生效。
+                </p>
+              )}
+            </div>
+          </div>
+        )}
+        <Field label="金额（不含税）" locked={isLocked("amount")}>
+          <input name="amount" value={v.amount} onChange={set("amount")} onBlur={() => recalc("amount")} inputMode="decimal" placeholder="0.00" {...amountProps("amount")} className={"input num" + amountProps("amount").className} />
         </Field>
-        <Field label="税率">
-          <input name="tax_rate" value={v.tax_rate} onChange={set("tax_rate")} list="rate-list" placeholder="如 6%" className={"input num" + hl("tax_rate")} />
+        <Field label="税率" locked={isLocked("tax_rate")}>
+          <input name="tax_rate" value={v.tax_rate} onChange={set("tax_rate")} list={isLocked("tax_rate") ? undefined : "rate-list"} placeholder="如 6%" {...amountProps("tax_rate")} className={"input num" + amountProps("tax_rate").className} />
           <datalist id="rate-list">
             {["13%", "9%", "6%", "3%", "1%", "0%", "免税", "不征税"].map((r) => <option key={r} value={r} />)}
           </datalist>
         </Field>
-        <Field label="税额">
-          <input name="tax_amount" value={v.tax_amount} onChange={set("tax_amount")} onBlur={() => recalc("tax_amount")} inputMode="decimal" placeholder="0.00" className={"input num" + hl("tax_amount")} />
+        <Field label="税额" locked={isLocked("tax_amount")}>
+          <input name="tax_amount" value={v.tax_amount} onChange={set("tax_amount")} onBlur={() => recalc("tax_amount")} inputMode="decimal" placeholder="0.00" {...amountProps("tax_amount")} className={"input num" + amountProps("tax_amount").className} />
         </Field>
-        <Field label="价税合计">
-          <input name="total_amount" value={v.total_amount} onChange={set("total_amount")} onBlur={() => recalc("total_amount")} inputMode="decimal" placeholder="0.00" className={"input num font-semibold" + hl("total_amount")} />
+        <Field label="价税合计" locked={isLocked("total_amount")}>
+          <input name="total_amount" value={v.total_amount} onChange={set("total_amount")} onBlur={() => recalc("total_amount")} inputMode="decimal" placeholder="0.00" {...amountProps("total_amount")} className={"input num font-semibold" + amountProps("total_amount").className} />
         </Field>
       </section>
 
@@ -332,11 +407,33 @@ export function InvoiceForm({
   );
 }
 
-function Field({ label, className = "", children }: { label: string; className?: string; children: React.ReactNode }) {
+function Field({
+  label,
+  className = "",
+  locked = false,
+  children,
+}: {
+  label: string;
+  className?: string;
+  locked?: boolean;
+  children: React.ReactNode;
+}) {
   return (
     <label className={`block ${className}`}>
-      <span className="label">{label}</span>
+      <span className="label">
+        {label}
+        {locked && <LockIcon className="ml-1 inline size-3 align-[-1px] text-stone-400" aria-label="已锁定" />}
+      </span>
       {children}
     </label>
+  );
+}
+
+function LockIcon({ className = "", ...rest }: React.SVGProps<SVGSVGElement>) {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" className={className} aria-hidden={rest["aria-label"] ? undefined : true} role={rest["aria-label"] ? "img" : undefined} {...rest}>
+      <rect x="3" y="7" width="10" height="7" rx="1.5" />
+      <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" strokeLinecap="round" />
+    </svg>
   );
 }

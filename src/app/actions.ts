@@ -6,6 +6,7 @@ import { redirect } from "next/navigation";
 import { checkPassword, endSession, requireAuth, startSession } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { findDuplicate } from "@/lib/invoices";
+import { amountsFromPdfs, storedPdfs } from "@/lib/amount-lock";
 import { ACCEPTED_MIME, INVOICE_TYPES, LAST_PERSON_COOKIE, MAX_FILE_BYTES, isStatus } from "@/lib/constants";
 import { todayCN } from "@/lib/format";
 
@@ -149,6 +150,14 @@ export async function saveInvoice(_prev: FormState, fd: FormData): Promise<FormS
   if (dup) return { error: "该发票（发票代码 + 号码）已存在", duplicateId: dup };
 
   const sql = await db();
+
+  // 金额以发票 PDF 为准：已有的 PDF 附件优先，其次本次上传的 PDF。
+  // 能识别出金额就覆盖表单提交的值，确保导入后无法手动修改。
+  const locked = await amountsFromPdfs([
+    ...(id ? await storedPdfs(sql, id) : []),
+    ...(fileResult.files ?? []).filter((f) => f.mime_type === "application/pdf").map((f) => f.data),
+  ]);
+  if (locked) Object.assign(data, locked);
   let savedId: number;
   try {
     savedId = await sql.begin(async (tx) => {

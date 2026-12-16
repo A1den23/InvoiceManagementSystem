@@ -43,3 +43,8 @@ export const ACCEPTED_MIME = ["application/pdf", "image/png", "image/jpeg", "ima
 
 /** 记住上一次录入的报销人，新建发票时作为默认值 */
 export const LAST_PERSON_COOKIE = "invoice_last_person";
+
+// 从发票 PDF 识别出后即锁定、不允许手动修改的金额字段
+export const AMOUNT_KEYS = ["amount", "tax_amount", "total_amount", "tax_rate"] as const;
+export type AmountKey = (typeof AMOUNT_KEYS)[number];
+export type LockedAmounts = Partial<Record<AmountKey, string>>;
