@@ -1,8 +1,9 @@
 import Link from "next/link";
-import { getDashboard } from "@/lib/invoices";
+import { getDashboard, periodRange } from "@/lib/invoices";
 import { formatMoney, todayCN } from "@/lib/format";
 import { MonthlyChart } from "@/components/monthly-chart";
 import { StatusBadge } from "@/components/status-badge";
+import { ScrollActiveIntoView } from "@/components/scroll-active-into-view";
 
 export default async function DashboardPage({ searchParams }: PageProps<"/">) {
   const sp = await searchParams;
@@ -10,16 +11,31 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
   const thisYear = Number(today.slice(0, 4));
   const y = Number(sp.year);
   const year = Number.isInteger(y) && y > 1990 && y < 2200 ? y : thisYear;
+  const m = Number(sp.month);
+  const month = Number.isInteger(m) && m >= 1 && m <= 12 ? m : undefined;
+  const currentMonth = Number(today.slice(5, 7));
 
-  const d = await getDashboard(year);
+  const d = await getDashboard(year, month);
   const years = Array.from(new Set([thisYear, year, ...d.years])).sort((a, b) => b - a);
   const monthly = Array.from({ length: 12 }, (_, i) => {
     const m = d.monthly.find((x) => x.month === i + 1);
     return { month: i + 1, total: Number(m?.total ?? 0), count: m?.count ?? 0 };
   });
-  const yearTotal = Number(d.yearSum.total);
+  const periodTotal = Number(d.periodSum.total);
   const maxCat = Math.max(1, ...d.categories.map((c) => Number(c.total)));
-  const thisMonth = year === thisYear ? monthly[Number(today.slice(5, 7)) - 1] : null;
+  const thisMonth = year === thisYear ? monthly[currentMonth - 1] : null;
+  const periodLabel = month ? `${year} 年 ${month} 月` : `${year} 年`;
+  const range = periodRange(year, month);
+  // 列表页的日期筛选是闭区间，结束日取该期间最后一天
+  const lastDay = new Date(Date.parse(range.to + "T00:00:00Z") - 86400000).toISOString().slice(0, 10);
+  const listRange = `from=${range.from}&to=${lastDay}`;
+  const href = (yy: number, mm?: number) => {
+    const q = new URLSearchParams();
+    if (yy !== thisYear) q.set("year", String(yy));
+    if (mm) q.set("month", String(mm));
+    const qs = q.toString();
+    return qs ? `/?${qs}` : "/";
+  };
 
   return (
     <div className="space-y-6">
@@ -32,7 +48,7 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
           {years.slice(0, 5).map((yy) => (
             <Link
               key={yy}
-              href={yy === thisYear ? "/" : `/?year=${yy}`}
+              href={href(yy, month)}
               className={`num rounded-md px-2.5 py-1 ${yy === year ? "bg-ink text-white" : "text-stone-600 hover:bg-stone-100"}`}
             >
               {yy}
@@ -41,9 +57,42 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
         </div>
       </div>
 
+      <nav id="month-picker" aria-label="选择月份" className="relative -mx-4 overflow-x-auto px-4 sm:mx-0 sm:px-0">
+        <ScrollActiveIntoView selector="#month-picker" dep={`${year}-${month}`} />
+        <div className="flex w-max gap-1 rounded-lg border border-stone-200 bg-white p-1 text-sm">
+          <Link
+            href={href(year)}
+            aria-current={!month ? "page" : undefined}
+            className={`rounded-md px-3 py-1 ${!month ? "bg-ink text-white" : "text-stone-600 hover:bg-stone-100"}`}
+          >
+            全年
+          </Link>
+          {monthly.map(({ month: mm, count }) => {
+            const future = year > thisYear || (year === thisYear && mm > currentMonth);
+            const active = mm === month;
+            return (
+              <Link
+                key={mm}
+                href={href(year, mm)}
+                aria-current={active ? "page" : undefined}
+                title={`${mm} 月：${count} 张`}
+                className={`num relative rounded-md px-2.5 py-1 ${
+                  active ? "bg-ink text-white" : future ? "text-stone-300 hover:bg-stone-100" : "text-stone-600 hover:bg-stone-100"
+                }`}
+              >
+                {mm}月
+                {count > 0 && !active && (
+                  <span className="absolute right-1 top-1 size-1 rounded-full bg-[var(--color-chart)]" aria-hidden />
+                )}
+              </Link>
+            );
+          })}
+        </div>
+      </nav>
+
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Stat label={`${year} 年合计`} value={`¥${formatMoney(yearTotal)}`} sub={`${d.yearSum.count} 张发票`} />
-        <Stat label={`${year} 年税额`} value={`¥${formatMoney(d.yearSum.tax)}`} sub="可抵扣参考" />
+        <Stat label={`${periodLabel}合计`} value={`¥${formatMoney(periodTotal)}`} sub={`${d.periodSum.count} 张发票`} />
+        <Stat label={`${periodLabel}税额`} value={`¥${formatMoney(d.periodSum.tax)}`} sub="可抵扣参考" />
         <Stat
           label="待报销"
           value={`¥${formatMoney(d.outstanding.pending_total)}`}
@@ -63,15 +112,17 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
         <section className="card p-5 lg:col-span-3">
           <div className="mb-4 flex items-baseline justify-between">
             <h2 className="font-medium">月度金额</h2>
-            {thisMonth && (
+            {month ? (
+              <Link href={href(year)} className="text-xs text-stone-500 hover:text-ink">查看全年</Link>
+            ) : thisMonth ? (
               <span className="num text-xs text-stone-500">本月 ¥{formatMoney(thisMonth.total)}</span>
-            )}
+            ) : null}
           </div>
-          <MonthlyChart data={monthly} year={year} />
+          <MonthlyChart data={monthly} year={year} selected={month} defaultYear={thisYear} />
         </section>
 
         <section className="card p-5 lg:col-span-2">
-          <h2 className="mb-4 font-medium">分类占比</h2>
+          <h2 className="mb-4 font-medium">分类占比{month && <span className="ml-2 text-xs font-normal text-stone-400">{month} 月</span>}</h2>
           {d.categories.length === 0 ? (
             <p className="py-10 text-center text-sm text-stone-400">暂无数据</p>
           ) : (
@@ -81,7 +132,7 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
                 return (
                   <li key={c.category}>
                     <Link
-                      href={`/invoices?category=${encodeURIComponent(c.category)}&from=${year}-01-01&to=${year}-12-31`}
+                      href={`/invoices?category=${encodeURIComponent(c.category)}&${listRange}`}
                       className="group block"
                       title={`${c.category}：${c.count} 张，¥${formatMoney(total)}`}
                     >
@@ -90,7 +141,7 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
                         <span className="num text-stone-600">
                           ¥{formatMoney(total)}
                           <span className="ml-2 inline-block w-11 text-right text-xs text-stone-400">
-                            {yearTotal > 0 ? ((total / yearTotal) * 100).toFixed(1) : "0.0"}%
+                            {periodTotal > 0 ? ((total / periodTotal) * 100).toFixed(1) : "0.0"}%
                           </span>
                         </span>
                       </div>
@@ -111,10 +162,18 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
 
       <section className="card">
         <div className="flex items-center justify-between border-b border-stone-100 px-5 py-3">
-          <h2 className="font-medium">最近录入</h2>
-          <Link href="/invoices" className="text-sm text-stone-500 hover:text-ink">全部发票 →</Link>
+          <h2 className="font-medium">{month ? `${month} 月发票` : "最近录入"}</h2>
+          {month ? (
+            <Link href={`/invoices?${listRange}`} className="text-sm text-stone-500 hover:text-ink">
+              {d.periodSum.count > d.recent.length ? `查看全部 ${d.periodSum.count} 张` : "在列表中查看"} →
+            </Link>
+          ) : (
+            <Link href="/invoices" className="text-sm text-stone-500 hover:text-ink">全部发票 →</Link>
+          )}
         </div>
-        {d.recent.length === 0 ? (
+        {month && d.recent.length === 0 ? (
+          <p className="px-5 py-12 text-center text-sm text-stone-400">{month} 月没有发票</p>
+        ) : d.recent.length === 0 ? (
           <div className="px-5 py-12 text-center">
             <p className="text-sm text-stone-500">还没有发票</p>
             <Link href="/invoices/new" className="btn-primary mt-4">录入第一张发票</Link>

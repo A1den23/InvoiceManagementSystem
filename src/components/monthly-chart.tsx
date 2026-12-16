@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import { formatMoney } from "@/lib/format";
 
@@ -17,8 +18,28 @@ function shortMoney(v: number) {
   return String(Math.round(v));
 }
 
-export function MonthlyChart({ data, year }: { data: Point[]; year: number }) {
+export function MonthlyChart({
+  data,
+  year,
+  selected,
+  defaultYear,
+}: {
+  data: Point[];
+  year: number;
+  selected?: number;
+  defaultYear: number;
+}) {
+  // 点击柱子按月查看；再次点击已选中的月份回到全年
+  const hrefFor = (month: number) => {
+    const q = new URLSearchParams();
+    if (year !== defaultYear) q.set("year", String(year));
+    if (month !== selected) q.set("month", String(month));
+    const qs = q.toString();
+    return qs ? `/?${qs}` : "/";
+  };
+
   const [hover, setHover] = useState<number | null>(null);
+  const focus = (i: number) => (hover !== null ? hover === i : selected ? selected === i + 1 : true);
   const max = niceMax(Math.max(...data.map((d) => d.total)));
   const ticks = [0, 0.25, 0.5, 0.75, 1].map((t) => t * max);
   const h = hover !== null ? data[hover] : null;
@@ -42,14 +63,16 @@ export function MonthlyChart({ data, year }: { data: Point[]; year: number }) {
         {/* 柱 */}
         <div className="relative z-10 flex flex-1 items-stretch gap-[2px]">
           {data.map((d, i) => (
-            <div
+            <Link
               key={d.month}
-              className="group flex flex-1 cursor-default flex-col"
+              href={hrefFor(d.month)}
+              scroll={false}
+              className="group flex flex-1 flex-col rounded-sm outline-none focus-visible:bg-stone-100"
               onMouseEnter={() => setHover(i)}
               onFocus={() => setHover(i)}
               onBlur={() => setHover(null)}
-              tabIndex={0}
-              aria-label={`${d.month}月：${d.count} 张，¥${formatMoney(d.total)}`}
+              aria-current={selected === d.month ? "true" : undefined}
+              aria-label={`${d.month}月：${d.count} 张，¥${formatMoney(d.total)}${selected === d.month ? "（已选中，点击回到全年）" : "，点击查看该月"}`}
             >
               <div className="relative flex flex-1 items-end justify-center pb-6">
                 <div
@@ -57,13 +80,19 @@ export function MonthlyChart({ data, year }: { data: Point[]; year: number }) {
                   style={{
                     height: `${(d.total / max) * 100}%`,
                     background: "var(--color-chart)",
-                    opacity: hover === null || hover === i ? 1 : 0.45,
+                    opacity: focus(i) ? 1 : 0.35,
                     minHeight: d.total > 0 ? 2 : 0,
                   }}
                 />
-                <span className="num absolute bottom-0 text-[11px] text-stone-500">{d.month}月</span>
+                <span
+                  className={`num absolute bottom-0 text-[11px] ${
+                    selected === d.month ? "font-semibold text-ink" : "text-stone-500"
+                  }`}
+                >
+                  {d.month}月
+                </span>
               </div>
-            </div>
+            </Link>
           ))}
         </div>
         {h && hover !== null && (
@@ -73,6 +102,7 @@ export function MonthlyChart({ data, year }: { data: Point[]; year: number }) {
           >
             <div className="font-medium text-ink">{year} 年 {h.month} 月</div>
             <div className="num mt-0.5 text-stone-600">¥{formatMoney(h.total)} · {h.count} 张</div>
+            <div className="mt-1 text-[11px] text-stone-400">{selected === h.month ? "点击回到全年" : "点击查看该月"}</div>
           </div>
         )}
       </div>

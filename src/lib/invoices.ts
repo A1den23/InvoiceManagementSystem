@@ -142,21 +142,34 @@ export async function getAttachment(id: number) {
   return row ?? null;
 }
 
-export async function getDashboard(year: number) {
+function monthStart(year: number, month: number) {
+  return `${year}-${String(month).padStart(2, "0")}-01`;
+}
+
+/** 选中月份时 [from, to) 为该月，否则为全年 */
+export function periodRange(year: number, month?: number) {
+  if (!month) return { from: `${year}-01-01`, to: `${year + 1}-01-01` };
+  return {
+    from: monthStart(year, month),
+    to: month === 12 ? `${year + 1}-01-01` : monthStart(year, month + 1),
+  };
+}
+
+export async function getDashboard(year: number, month?: number) {
   const sql = await db();
-  const start = `${year}-01-01`;
-  const end = `${year + 1}-01-01`;
-  const [[yearSum], monthly, categories, [outstanding], recent, years] = await Promise.all([
+  const yearRange = periodRange(year);
+  const { from, to } = periodRange(year, month);
+  const [[periodSum], monthly, categories, [outstanding], recent, years] = await Promise.all([
     sql<{ count: number; total: string; tax: string }[]>`
       SELECT count(*)::int AS count, COALESCE(sum(total_amount),0) AS total, COALESCE(sum(tax_amount),0) AS tax
-      FROM invoices WHERE issue_date >= ${start} AND issue_date < ${end}`,
+      FROM invoices WHERE issue_date >= ${from} AND issue_date < ${to}`,
     sql<{ month: number; count: number; total: string }[]>`
       SELECT extract(month FROM issue_date)::int AS month, count(*)::int AS count, sum(total_amount) AS total
-      FROM invoices WHERE issue_date >= ${start} AND issue_date < ${end}
+      FROM invoices WHERE issue_date >= ${yearRange.from} AND issue_date < ${yearRange.to}
       GROUP BY 1 ORDER BY 1`,
     sql<{ category: string; count: number; total: string }[]>`
       SELECT category, count(*)::int AS count, sum(total_amount) AS total
-      FROM invoices WHERE issue_date >= ${start} AND issue_date < ${end}
+      FROM invoices WHERE issue_date >= ${from} AND issue_date < ${to}
       GROUP BY 1 ORDER BY sum(total_amount) DESC`,
     sql<{ pending_count: number; pending_total: string; submitted_count: number; submitted_total: string }[]>`
       SELECT count(*) FILTER (WHERE status = 'pending')::int AS pending_count,
@@ -164,11 +177,15 @@ export async function getDashboard(year: number) {
              count(*) FILTER (WHERE status = 'submitted')::int AS submitted_count,
              COALESCE(sum(total_amount) FILTER (WHERE status = 'submitted'), 0) AS submitted_total
       FROM invoices`,
-    sql<Invoice[]>`SELECT * FROM invoices ORDER BY created_at DESC LIMIT 6`,
+    month
+      ? sql<Invoice[]>`
+          SELECT * FROM invoices WHERE issue_date >= ${from} AND issue_date < ${to}
+          ORDER BY issue_date DESC, id DESC LIMIT 10`
+      : sql<Invoice[]>`SELECT * FROM invoices ORDER BY created_at DESC LIMIT 6`,
     sql<{ year: number }[]>`
       SELECT DISTINCT extract(year FROM issue_date)::int AS year FROM invoices ORDER BY 1 DESC`,
   ]);
-  return { yearSum, monthly, categories, outstanding, recent, years: years.map((y) => y.year) };
+  return { periodSum, monthly, categories, outstanding, recent, years: years.map((y) => y.year) };
 }
 
 export async function categoryOptions(): Promise<string[]> {
