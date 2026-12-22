@@ -99,7 +99,7 @@ export async function listInvoices(f: InvoiceFilters, page: number) {
   const sql = await db();
   const where = whereClause(sql, f);
   const offset = (Math.max(1, page) - 1) * PAGE_SIZE;
-  const [rows, [summary]] = await Promise.all([
+  const [rows, [summary], ids] = await Promise.all([
     sql<InvoiceListItem[]>`
       SELECT i.*, (SELECT count(*)::int FROM attachments a WHERE a.invoice_id = i.id) AS attachment_count
       FROM invoices i WHERE ${where}
@@ -110,8 +110,10 @@ export async function listInvoices(f: InvoiceFilters, page: number) {
              COALESCE(sum(i.total_amount), 0) AS total,
              COALESCE(sum(i.tax_amount), 0) AS tax
       FROM invoices i WHERE ${where}`,
+    // 全部符合条件的 id，用于跨页 “选择全部”
+    sql<{ id: number }[]>`SELECT i.id FROM invoices i WHERE ${where}`,
   ]);
-  return { rows, ...summary };
+  return { rows, ...summary, allIds: ids.map((r) => r.id) };
 }
 
 /** 某年每个月的发票张数（应用除日期外的其他筛选条件），用于月份快速筛选上的标记 */
@@ -130,6 +132,19 @@ export async function allInvoicesForExport(f: InvoiceFilters) {
   return sql<Invoice[]>`
     SELECT i.* FROM invoices i WHERE ${where}
     ORDER BY i.issue_date DESC, i.id DESC`;
+}
+
+export async function invoicesForBundle(ids: number[]) {
+  const sql = await db();
+  const [invoices, attachments] = await Promise.all([
+    sql<Invoice[]>`
+      SELECT * FROM invoices WHERE id = ANY(${ids}::bigint[])
+      ORDER BY issue_date, id`,
+    sql<Omit<AttachmentMeta, "created_at">[]>`
+      SELECT id, invoice_id, filename, mime_type, size FROM attachments
+      WHERE invoice_id = ANY(${ids}::bigint[]) ORDER BY id`,
+  ]);
+  return { invoices, attachments };
 }
 
 export async function getInvoice(id: number) {

@@ -38,7 +38,7 @@ export default async function InvoicesPage({ searchParams }: PageProps<"/invoice
   const activeYear = isRange(yearRange(stripYear));
   const noDate = !filters.from && !filters.to;
 
-  const [{ rows, count, total, tax }, usedCategories, counts, people] = await Promise.all([
+  const [{ rows, count, total, tax, allIds }, usedCategories, counts, people] = await Promise.all([
     listInvoices(filters, page),
     categoryOptions(),
     monthCounts(filters, stripYear),
@@ -190,7 +190,7 @@ export default async function InvoicesPage({ searchParams }: PageProps<"/invoice
         </div>
       </form>
 
-      <InvoiceTable rows={rows} categories={categories} people={people} />
+      <InvoiceTable rows={rows} allIds={allIds} categories={categories} people={people} />
 
       {pages > 1 && (
         <nav className="flex items-center justify-center gap-2 text-sm">

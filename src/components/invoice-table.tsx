@@ -4,24 +4,61 @@ import Link from "next/link";
 import { useState, useTransition } from "react";
 import { bulkAction } from "@/app/actions";
 import { STATUSES } from "@/lib/constants";
+import { downloadBundle } from "@/lib/download-bundle";
 import { formatMoney } from "@/lib/format";
 import { StatusBadge } from "./status-badge";
 import type { InvoiceListItem } from "@/lib/invoices";
 
 export function InvoiceTable({
   rows,
+  allIds,
   categories,
   people,
 }: {
   rows: InvoiceListItem[];
+  /** 当前筛选条件下所有页的发票 id */
+  allIds: number[];
   categories: string[];
   people: string[];
 }) {
   const [selected, setSelected] = useState<Set<number>>(new Set());
-  const [pending, startTransition] = useTransition();
+  const [saving, startTransition] = useTransition();
+  const [progress, setProgress] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
+  const pending = saving || progress !== null;
+  // 翻页或改变筛选条件后选择会保留
+  const elsewhere = selected.size - rows.filter((r) => selected.has(r.id)).length;
   const allChecked = rows.length > 0 && rows.every((r) => selected.has(r.id));
 
+  function togglePage() {
+    setNotice(null);
+    setSelected((s) => {
+      const n = new Set(s);
+      for (const r of rows) {
+        if (allChecked) n.delete(r.id);
+        else n.add(r.id);
+      }
+      return n;
+    });
+  }
+
+  async function exportBundle() {
+    setNotice(null);
+    setProgress("准备中…");
+    try {
+      const b = await downloadBundle([...selected], (done, total) => setProgress(`打包中 ${done}/${total}`));
+      setNotice({
+        text: `已导出 ${b.invoiceCount} 张发票、${b.files.length} 个附件${b.withoutFiles ? `；其中 ${b.withoutFiles} 张没有附件，只列在清单里` : ""}`,
+      });
+    } catch (e) {
+      setNotice({ text: e instanceof Error ? e.message : "打包失败，请重试", error: true });
+    } finally {
+      setProgress(null);
+    }
+  }
+
   function toggle(id: number) {
+    setNotice(null);
     setSelected((s) => {
       const n = new Set(s);
       if (n.has(id)) n.delete(id);
@@ -32,7 +69,8 @@ export function InvoiceTable({
 
   function run(action: string, value?: string) {
     if (!selected.size) return;
-    if (action === "delete" && !confirm(`确定删除选中的 ${selected.size} 张发票？附件会一并删除，且无法恢复。`)) return;
+    setNotice(null);
+    if (action === "delete" && !confirm(`确定删除选中的 ${selected.size} 张发票${elsewhere ? `（含不在本页的 ${elsewhere} 张）` : ""}？附件会一并删除，且无法恢复。`)) return;
     const fd = new FormData();
     fd.set("action", action);
     if (value !== undefined) fd.set("value", value);
@@ -43,7 +81,7 @@ export function InvoiceTable({
     });
   }
 
-  if (!rows.length) {
+  if (!rows.length && !selected.size) {
     return <div className="card px-5 py-16 text-center text-sm text-stone-500">没有符合条件的发票</div>;
   }
 
@@ -52,7 +90,23 @@ export function InvoiceTable({
       {selected.size > 0 && (
         // 手机上固定在屏幕底部，勾选后不用滚动就能操作
         <div className="fixed inset-x-0 bottom-0 z-30 flex flex-wrap items-center gap-2 border-t border-stone-200 bg-stone-50/95 px-4 py-3 text-sm shadow-[0_-4px_16px_rgba(0,0,0,0.06)] backdrop-blur sm:static sm:border-b sm:border-t-0 sm:bg-stone-50 sm:py-2 sm:shadow-none">
-          <span className="mr-2 text-stone-600">已选 {selected.size} 张</span>
+          <span className="mr-2 text-stone-600">已选 {selected.size} 张{elsewhere > 0 && `（${elsewhere} 张不在本页）`}</span>
+          {allIds.some((id) => !selected.has(id)) && allIds.length > rows.length && (
+            <button
+              type="button"
+              disabled={pending}
+              onClick={() => {
+                setNotice(null);
+                setSelected(new Set(allIds));
+              }}
+              className="mr-2 text-xs text-accent underline underline-offset-2 disabled:opacity-50"
+            >
+              选择全部 {allIds.length} 张
+            </button>
+          )}
+          <button type="button" disabled={pending} onClick={exportBundle} className="btn-primary num px-2.5 py-1 text-xs">
+            {progress ?? "打包导出"}
+          </button>
           {Object.entries(STATUSES).map(([k, s]) => (
             <button key={k} type="button" disabled={pending} onClick={() => run(k)} className="btn-secondary px-2.5 py-1 text-xs">
               标记为{s.label}
@@ -101,17 +155,21 @@ export function InvoiceTable({
           <button type="button" disabled={pending} onClick={() => run("delete")} className="btn-danger px-2.5 py-1 text-xs">
             删除
           </button>
-          <button type="button" onClick={() => setSelected(new Set())} className="ml-auto text-xs text-stone-500 hover:text-ink">
+          <button type="button" disabled={progress !== null} onClick={() => setSelected(new Set())} className="ml-auto disabled:opacity-50 text-xs text-stone-500 hover:text-ink">
             取消选择
           </button>
+          {notice && (
+            <p role="status" className={`w-full text-xs ${notice.error ? "text-red-700" : "text-emerald-700"}`}>{notice.text}</p>
+          )}
         </div>
       )}
+      {!rows.length && <p className="px-5 py-16 text-center text-sm text-stone-500">没有符合条件的发票</p>}
       {/* 手机：卡片列表 */}
       <label className="flex items-center gap-3 border-b border-stone-100 bg-stone-50/60 px-4 py-2 text-xs text-stone-500 sm:hidden">
         <input
           type="checkbox"
           checked={allChecked}
-          onChange={() => setSelected(allChecked ? new Set() : new Set(rows.map((r) => r.id)))}
+          onChange={togglePage}
           className="size-4 accent-ink"
         />
         全选本页
@@ -142,7 +200,7 @@ export function InvoiceTable({
         ))}
       </ul>
       {/* 给手机底部固定的批量操作栏留出空间，避免挡住最后几行 */}
-      {selected.size > 0 && <div className="h-36 sm:hidden" aria-hidden />}
+      {selected.size > 0 && <div className="h-44 sm:hidden" aria-hidden />}
       <div className="hidden overflow-x-auto sm:block">
         <table className="w-full min-w-[840px] text-sm">
           <thead className="bg-stone-50/60 text-left text-xs text-stone-500">
@@ -152,7 +210,7 @@ export function InvoiceTable({
                   type="checkbox"
                   aria-label="全选"
                   checked={allChecked}
-                  onChange={() => setSelected(allChecked ? new Set() : new Set(rows.map((r) => r.id)))}
+                  onChange={togglePage}
                   className="size-4 accent-ink"
                 />
               </th>
